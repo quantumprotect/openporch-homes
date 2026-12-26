@@ -104,6 +104,7 @@ class PacificCrestTests(unittest.TestCase):
         settings = self.client.get("/api/settings").get_json()["settings"]
         self.assertEqual(settings["brand_name"], "Openporch Homes")
         self.assertEqual(settings["email"], "hello@openporchhomes.com")
+        self.assertIn("Florida", settings["hero_headline"])
         self.assertIn("California", settings["hero_headline"])
         self.assertEqual(settings["phone"], "(442) 439-3098")
         self.assertEqual(
@@ -639,7 +640,11 @@ class PacificCrestTests(unittest.TestCase):
         empty = self.client.get("/api/houses").get_json()
         self.assertEqual(empty["count"], 0)
         areas = self.client.get("/api/areas").get_json()["areas"]
-        self.assertEqual(len(areas), 8)
+        self.assertGreaterEqual(len(areas), 15)
+        area_ids = {area["id"] for area in areas}
+        self.assertTrue({"miami", "orlando", "tampa", "jacksonville", "los-angeles", "san-diego"} <= area_ids)
+        self.assertTrue(any(area.get("state") == "FL" for area in areas))
+        self.assertTrue(any(area.get("state") == "CA" for area in areas))
         self.assertTrue(all(area["count"] == 0 for area in areas))
         self.assertTrue(all(area.get("image") for area in areas))
         token = self.login()
@@ -806,6 +811,8 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("1. 10 First St, Oakland, CA", address_block)
         self.assertIn("2. 20 Second St, Berkeley, CA", address_block)
         self.assertNotIn("<Paste California Address 1 here>", address_block)
+        self.assertNotIn("<Paste Florida or California Address 1 here>", address_block)
+        self.assertIn("Florida and California", prompt)
         self.assertIn("between `[ADDRESSES_START]` and `[ADDRESSES_END]`", prompt)
         imported = self.client.post(
             "/api/admin/import",
@@ -838,11 +845,11 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(mime, "image/png")
         self.assertEqual(ext, ".png")
 
-    def _report_property(self, index, address, city, zip_code, rent="$3,450", extras=None):
+    def _report_property(self, index, address, city, zip_code, rent="$3,450", extras=None, state="CA"):
         extras = extras or {}
         values = {
             "INPUT_ADDRESS": address,
-            "NORMALIZED_ADDRESS": f"{address.split(',')[0]}, {city}, CA {zip_code}",
+            "NORMALIZED_ADDRESS": f"{address.split(',')[0]}, {city}, {state} {zip_code}",
             "COUNTY": extras.get("COUNTY", "Sacramento"),
             "LISTING_STATUS": "Active Rental",
             "PRIMARY_LISTING_URL": extras.get("PRIMARY_LISTING_URL", "https://www.zillow.com/example"),
@@ -1059,7 +1066,7 @@ class PacificCrestTests(unittest.TestCase):
             json={"text": "not a report", "format": "report"},
         )
         self.assertEqual(not_report.status_code, 400)
-        self.assertIn("does not look like a California rental .txt report", not_report.get_json()["error"])
+        self.assertIn("does not look like a Florida or California rental .txt report", not_report.get_json()["error"])
         self.assertNotIn("Could not parse pasted JSON", not_report.get_json()["error"])
         malformed = self.client.post(
             "/api/admin/import",
@@ -3550,6 +3557,7 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("Openporch Homes", llms_text)
         self.assertIn("Owner's Listed Rent Price", llms_text)
         self.assertIn("California", llms_text)
+        self.assertIn("Florida", llms_text)
         self.assertIn("/share/" + public_id, llms_text)
         self.assertIn("hello@openporchhomes.com", llms_text)
 
@@ -3630,6 +3638,9 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("Compare Rent", llms)
         self.assertTrue(llms_full.startswith("# Openporch Homes"))
         self.assertIn("California", llms_full)
+        self.assertIn("Florida", llms_full)
+        self.assertIn("Florida", (root / "llms.txt").read_text(encoding="utf-8"))
+        self.assertIn("Florida", json.loads((root / "site.webmanifest").read_text(encoding="utf-8"))["description"])
 
         manifest = json.loads((root / "site.webmanifest").read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "Openporch Homes")
@@ -3642,6 +3653,8 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("apple-touch-icon.png", icon_srcs)
 
         index_html = (root / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Florida and California", index_html)
+        self.assertIn("Search Florida or California city, ZIP, or address...", index_html)
         self.assertIn('rel="canonical" href="https://quantumprotect.github.io/openporch-homes/"', index_html)
         self.assertIn('rel="manifest" href="./site.webmanifest"', index_html)
         blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', index_html, re.S)
@@ -3763,7 +3776,7 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 404)
         empty = self.client.post("/api/ingest/" + push["token"], data="", content_type="text/plain")
         self.assertEqual(empty.status_code, 400)
-        self.assertIn("California rental", empty.get_json().get("hint") or empty.get_json().get("error"))
+        self.assertIn("Florida or California rental", empty.get_json().get("hint") or empty.get_json().get("error"))
         garbage = self.client.post(
             "/api/ingest/" + push["token"],
             data="this is not a report",
@@ -3930,6 +3943,104 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(houses, [])
         pending = self.client.get("/api/admin/push-requests?status=pending", headers=self.auth(admin)).get_json()
         self.assertEqual(pending["pending_count"], 1)
+
+    def test_florida_and_california_addresses_parse_store_and_filter(self):
+        token = self.login()
+        florida = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Brickell rental",
+                "address": "1200 Brickell Ave, Miami, FL 33131",
+                "city": "Miami",
+                "state": "CA",
+                "zip_code": "33131",
+                "rent_price": 3200,
+                "beds": 2,
+                "baths": 2,
+                "status": "delisted",
+            },
+        )
+        self.assertEqual(florida.status_code, 201, florida.get_json())
+        florida_house = florida.get_json()["house"]
+        self.assertEqual(florida_house["state"], "FL")
+        self.assertEqual(florida_house["area"], "miami")
+        california = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Oakland rental",
+                "address": "123 Main St, Oakland, CA 94612",
+                "city": "Oakland",
+                "zip_code": "94612",
+                "rent_price": 2800,
+                "beds": 2,
+                "baths": 1,
+                "status": "delisted",
+            },
+        )
+        self.assertEqual(california.status_code, 201, california.get_json())
+        california_house = california.get_json()["house"]
+        self.assertEqual(california_house["state"], "CA")
+        self.assertEqual(california_house["area"], "bay-area")
+        for house_id in (florida_house["id"], california_house["id"]):
+            listed = self.client.post(
+                f"/api/admin/houses/{house_id}/status",
+                headers=self.auth(token),
+                json={"status": "public"},
+            )
+            self.assertEqual(listed.status_code, 200)
+
+        florida_only = self.client.get("/api/houses?state=FL").get_json()
+        self.assertEqual(florida_only["count"], 1)
+        self.assertEqual(florida_only["houses"][0]["state"], "FL")
+        california_only = self.client.get("/api/houses?state=California").get_json()
+        self.assertEqual(california_only["count"], 1)
+        self.assertEqual(california_only["houses"][0]["state"], "CA")
+        miami = self.client.get("/api/houses?area=miami").get_json()
+        self.assertEqual(miami["count"], 1)
+        self.assertEqual(miami["houses"][0]["city"], "Miami")
+        zip_search = self.client.get("/api/houses?q=33131").get_json()
+        self.assertEqual(zip_search["count"], 1)
+        city_search = self.client.get("/api/houses?q=Miami").get_json()
+        self.assertEqual(city_search["count"], 1)
+        florida_name = self.client.get("/api/houses?q=Florida").get_json()
+        self.assertEqual(florida_name["count"], 1)
+
+        report = self._report([
+            self._report_property(
+                1,
+                "88 Ocean Dr, Miami Beach, FL",
+                "Miami Beach",
+                "33139",
+                rent="$4,100",
+                extras={"COUNTY": "Miami-Dade"},
+                state="FL",
+            ),
+        ]).replace("STATE: California", "STATE: Florida")
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": report, "status": "pending"},
+        )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        imported_house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(imported_house["state"], "FL")
+        self.assertEqual(imported_house["city"], "Miami Beach")
+        self.assertEqual(imported_house["area"], "miami")
+
+        llms = self.client.get("/llms.txt").get_data(as_text=True)
+        self.assertIn("Florida", llms)
+        self.assertIn("California", llms)
+        share = self.client.get("/share/" + florida_house["id"])
+        self.assertEqual(share.status_code, 200)
+        share_html = share.get_data(as_text=True)
+        self.assertIn("Miami", share_html)
+        match = re.search(r'<script type="application/ld\+json">(.*?)</script>', share_html, re.S)
+        self.assertIsNotNone(match)
+        data = json.loads(match.group(1))
+        self.assertEqual(data["address"]["addressRegion"], "FL")
+        self.assertEqual(data["address"]["addressLocality"], "Miami")
 
 
 if __name__ == "__main__":

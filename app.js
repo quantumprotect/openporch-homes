@@ -12,21 +12,34 @@
   const HOLIDAY_BANNER_KEY = "openporch_holiday_promo_banner";
   const FALLBACK_PHOTO = "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80";
   const AREAS = [
-    { id: "los-angeles", name: "Los Angeles", cities: ["Los Angeles", "Pasadena", "Santa Monica", "Long Beach"] },
-    { id: "bay-area", name: "San Francisco / Bay Area", cities: ["San Francisco", "Oakland", "Berkeley"] },
-    { id: "san-diego", name: "San Diego", cities: ["San Diego"] },
-    { id: "orange-county", name: "Orange County", cities: ["Irvine", "Newport Beach", "Anaheim", "Costa Mesa", "Huntington Beach"] },
-    { id: "sacramento", name: "Sacramento", cities: ["Sacramento"] },
-    { id: "santa-barbara", name: "Santa Barbara", cities: ["Santa Barbara"] },
-    { id: "silicon-valley", name: "Silicon Valley / San Jose", cities: ["San Jose", "Palo Alto", "Mountain View", "Sunnyvale", "Cupertino"] },
-    { id: "palm-springs", name: "Palm Springs", cities: ["Palm Springs", "Palm Desert", "Cathedral City"] },
+    { id: "miami", name: "Miami", state: "FL", cities: ["Miami", "Miami Beach", "Coral Gables", "Hialeah", "Doral"] },
+    { id: "orlando", name: "Orlando", state: "FL", cities: ["Orlando", "Kissimmee", "Winter Park"] },
+    { id: "tampa", name: "Tampa", state: "FL", cities: ["Tampa", "St. Petersburg", "Saint Petersburg", "Clearwater", "Brandon"] },
+    { id: "jacksonville", name: "Jacksonville", state: "FL", cities: ["Jacksonville", "Jacksonville Beach", "St. Augustine", "Saint Augustine"] },
+    { id: "fort-lauderdale", name: "Fort Lauderdale", state: "FL", cities: ["Fort Lauderdale", "Hollywood", "Pompano Beach", "Plantation"] },
+    { id: "west-palm-beach", name: "West Palm Beach", state: "FL", cities: ["West Palm Beach", "Boca Raton", "Jupiter", "Delray Beach"] },
+    { id: "naples-sarasota", name: "Naples / Sarasota", state: "FL", cities: ["Naples", "Sarasota", "Fort Myers", "Bradenton"] },
+    { id: "los-angeles", name: "Los Angeles", state: "CA", cities: ["Los Angeles", "Pasadena", "Santa Monica", "Long Beach"] },
+    { id: "bay-area", name: "San Francisco / Bay Area", state: "CA", cities: ["San Francisco", "Oakland", "Berkeley"] },
+    { id: "san-diego", name: "San Diego", state: "CA", cities: ["San Diego"] },
+    { id: "orange-county", name: "Orange County", state: "CA", cities: ["Irvine", "Newport Beach", "Anaheim", "Costa Mesa", "Huntington Beach"] },
+    { id: "sacramento", name: "Sacramento", state: "CA", cities: ["Sacramento"] },
+    { id: "santa-barbara", name: "Santa Barbara", state: "CA", cities: ["Santa Barbara"] },
+    { id: "silicon-valley", name: "Silicon Valley / San Jose", state: "CA", cities: ["San Jose", "Palo Alto", "Mountain View", "Sunnyvale", "Cupertino"] },
+    { id: "palm-springs", name: "Palm Springs", state: "CA", cities: ["Palm Springs", "Palm Desert", "Cathedral City"] },
+    { id: "fresno", name: "Fresno", state: "CA", cities: ["Fresno", "Clovis"] },
+    { id: "inland-empire", name: "Inland Empire", state: "CA", cities: ["Riverside", "San Bernardino", "Ontario", "Rancho Cucamonga"] },
+  ];
+  const STATES = [
+    { id: "FL", name: "Florida" },
+    { id: "CA", name: "California" },
   ];
   const state = {
     houses: [],
     areas: [],
     settings: {},
     favorites: new Set(JSON.parse(localStorage.getItem(FAV_KEY) || "[]")),
-    filters: { q: "", area: "", min_rent: "", max_rent: "", beds: "", baths: "", property_type: "", pet: false, tour: false, saved: false, sort: "newest" },
+    filters: { q: "", state: "", area: "", min_rent: "", max_rent: "", beds: "", baths: "", property_type: "", pet: false, tour: false, saved: false, sort: "newest" },
     detail: null,
     photoIndex: 0,
     chatHouseId: "",
@@ -215,7 +228,7 @@
         node.textContent = value;
       }
     });
-    if (settings.brand_name) document.title = settings.brand_name + " — California House Rentals at Direct Owner-Negotiated Prices";
+    if (settings.brand_name) document.title = settings.brand_name + " — Florida and California House Rentals at Direct Owner-Negotiated Prices";
     applySiteAppearance(settings);
     renderAllPhoneReveals();
     applySignupMode();
@@ -262,17 +275,45 @@
     root.dataset.ready = "1";
   }
 
+  function houseState(house) {
+    const raw = String(house.state || "").trim();
+    const upper = raw.toUpperCase();
+    if (upper === "FL" || upper === "CA") return upper;
+    const lowered = raw.toLowerCase();
+    if (lowered === "florida") return "FL";
+    if (lowered === "california") return "CA";
+    const hay = [house.address, house.city, house.zip_code].filter(Boolean).join(" ");
+    if (/\b(FL|Florida)\b/i.test(hay)) return "FL";
+    if (/\b(CA|California)\b/i.test(hay)) return "CA";
+    const zip = String(house.zip_code || house.address || "").match(/\b(\d{5})\b/);
+    if (zip) {
+      const number = Number(zip[1]);
+      if (number >= 32000 && number <= 34999) return "FL";
+      if (number >= 90000 && number <= 96199) return "CA";
+    }
+    return upper;
+  }
+
   function houseArea(house) {
     if (house.area) return house.area;
     const hay = [house.city, house.neighborhood].filter(Boolean).join(" ").toLowerCase();
-    const match = AREAS.find((area) => area.cities.some((city) => hay.includes(city.toLowerCase())));
+    const wanted = houseState(house);
+    const match = AREAS.find((area) => (!wanted || !area.state || area.state === wanted) && area.cities.some((city) => hay.includes(city.toLowerCase())));
     return match ? match.id : "";
+  }
+
+  function visibleAreas() {
+    if (!state.filters.state) return AREAS;
+    return AREAS.filter((area) => area.state === state.filters.state);
   }
 
   function matches(house) {
     const f = state.filters;
-    const hay = [house.title, house.address, house.city, house.neighborhood, house.zip_code].join(" ").toLowerCase();
+    const stateCode = houseState(house);
+    const stateName = stateCode === "FL" ? "Florida" : stateCode === "CA" ? "California" : "";
+    const hay = [house.title, house.address, house.city, house.neighborhood, house.zip_code, house.state, stateName].join(" ").toLowerCase();
     if (f.q && !hay.includes(f.q.toLowerCase())) return false;
+    if (f.state && stateCode !== f.state) return false;
     if (f.area && houseArea(house) !== f.area) return false;
     if (f.min_rent && (house.rent_price == null || house.rent_price < Number(f.min_rent))) return false;
     if (f.max_rent && (house.rent_price == null || house.rent_price > Number(f.max_rent))) return false;
@@ -413,6 +454,7 @@
     fillHouseSelect();
     bindImages(grid);
     syncAreaControls();
+    renderShowcase();
     requestAnimationFrame(() => grid.classList.remove("is-filtering"));
   }
 
@@ -570,7 +612,7 @@
   }
 
   function areaStats() {
-    return AREAS.map((area) => {
+    return visibleAreas().map((area) => {
       const matched = state.houses.filter((house) => houseArea(house) === area.id);
       const rents = matched.map((house) => house.rent_price).filter((value) => value != null).sort((a, b) => a - b);
       const fromApi = (state.areas || []).find((item) => item.id === area.id) || {};
@@ -586,20 +628,32 @@
   }
 
   function syncAreaControls() {
-    const options = `<option value="">All California</option>` + AREAS.map((area) =>
+    const areas = visibleAreas();
+    if (state.filters.area && !areas.some((area) => area.id === state.filters.area)) {
+      state.filters.area = "";
+    }
+    const options = `<option value="">All areas</option>` + areas.map((area) =>
       `<option value="${area.id}">${escapeHtml(area.name)}</option>`
     ).join("");
     ["area", "darea"].forEach((id) => {
       const node = $(id);
       if (!node) return;
-      const current = state.filters.area;
       node.innerHTML = options;
-      node.value = current;
+      node.value = state.filters.area;
     });
-    const chips = AREAS.map((area) =>
+    ["state", "dstate"].forEach((id) => {
+      const node = $(id);
+      if (node) node.value = state.filters.state;
+    });
+    const stateChips = `<button class="chip" type="button" data-state="" aria-pressed="${!state.filters.state}">All States</button>` + STATES.map((item) =>
+      `<button class="chip" type="button" data-state="${item.id}" aria-pressed="${state.filters.state === item.id}">${escapeHtml(item.name)}</button>`
+    ).join("");
+    if ($("hero-state-chips")) $("hero-state-chips").innerHTML = stateChips;
+    if ($("state-filters")) $("state-filters").innerHTML = stateChips;
+    const chips = areas.map((area) =>
       `<button class="chip" type="button" data-area="${area.id}" aria-pressed="${state.filters.area === area.id}">${escapeHtml(area.name)}</button>`
     ).join("");
-    $("hero-area-chips").innerHTML = `<button class="chip" type="button" data-area="" aria-pressed="${!state.filters.area}">All California</button>` + chips;
+    $("hero-area-chips").innerHTML = `<button class="chip" type="button" data-area="" aria-pressed="${!state.filters.area}">All areas</button>` + chips;
     $("area-filters").innerHTML = `<button class="chip" type="button" data-area="" aria-pressed="${!state.filters.area}">All areas</button>` + chips;
   }
 
@@ -700,6 +754,7 @@
 
   function readFiltersFromHero() {
     state.filters.q = $("q").value.trim();
+    state.filters.state = $("state") ? $("state").value : "";
     state.filters.area = $("area").value;
     state.filters.min_rent = $("min_rent").value;
     state.filters.max_rent = $("max_rent").value;
@@ -711,10 +766,23 @@
 
   function setArea(areaId) {
     state.filters.area = areaId || "";
+    const area = AREAS.find((item) => item.id === state.filters.area);
+    if (area && area.state) state.filters.state = area.state;
     if ($("area")) $("area").value = state.filters.area;
+    if ($("state")) $("state").value = state.filters.state;
     renderListings();
     renderShowcase();
     document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
+  function setStateFilter(stateId) {
+    state.filters.state = stateId || "";
+    const area = AREAS.find((item) => item.id === state.filters.area);
+    if (area && state.filters.state && area.state !== state.filters.state) state.filters.area = "";
+    if ($("state")) $("state").value = state.filters.state;
+    if ($("area")) $("area").value = state.filters.area;
+    renderListings();
+    renderShowcase();
   }
 
   function mapsLink(house) {
@@ -1037,12 +1105,16 @@
       if (design.hero_image && $("hero-image")) $("hero-image").src = design.hero_image;
       if (design.empty_image && $("empty-image")) $("empty-image").src = design.empty_image;
       (design.areas || []).forEach((area) => {
-        const current = AREAS.find((item) => item.id === area.id);
-        if (current) {
-          current.image = area.image;
-          current.blurb = area.blurb;
-          current.name = area.name || current.name;
+        let current = AREAS.find((item) => item.id === area.id);
+        if (!current) {
+          current = { id: area.id, name: area.name, state: area.state || "", cities: area.cities || [] };
+          AREAS.push(current);
         }
+        current.image = area.image;
+        current.blurb = area.blurb;
+        current.name = area.name || current.name;
+        current.state = area.state || current.state;
+        if (area.cities && area.cities.length) current.cities = area.cities;
       });
     } catch (_err) { /* design photos are decorative */ }
   }
@@ -1229,6 +1301,12 @@
       openCompareRent(findHouseById(compareBtn.getAttribute("data-compare-rent")));
       return;
     }
+    const stateBtn = event.target.closest("[data-state]");
+    if (stateBtn) {
+      setStateFilter(stateBtn.getAttribute("data-state"));
+      document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+      return;
+    }
     const areaBtn = event.target.closest("[data-area]");
     if (areaBtn) {
       setArea(areaBtn.getAttribute("data-area"));
@@ -1285,13 +1363,15 @@
     renderListings();
     document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   });
-  ["q", "area", "min_rent", "max_rent", "beds", "baths", "property_type", "sort"].forEach((id) => {
+  ["q", "state", "area", "min_rent", "max_rent", "beds", "baths", "property_type", "sort"].forEach((id) => {
+    if (!$(id)) return;
     $(id).addEventListener("input", () => { readFiltersFromHero(); renderListings(); });
     $(id).addEventListener("change", () => { readFiltersFromHero(); renderListings(); });
   });
 
   $("filter-open").addEventListener("click", () => {
     $("dq").value = state.filters.q;
+    if ($("dstate")) $("dstate").value = state.filters.state;
     $("darea").value = state.filters.area;
     $("dmin").value = state.filters.min_rent;
     $("dmax").value = state.filters.max_rent;
@@ -1305,6 +1385,7 @@
   $("drawer-form").addEventListener("submit", (event) => {
     event.preventDefault();
     state.filters.q = $("dq").value.trim();
+    state.filters.state = $("dstate") ? $("dstate").value : "";
     state.filters.area = $("darea").value;
     state.filters.min_rent = $("dmin").value;
     state.filters.max_rent = $("dmax").value;
@@ -1313,6 +1394,7 @@
     state.filters.property_type = $("dtype").value;
     state.filters.sort = $("dsort").value;
     $("q").value = state.filters.q;
+    if ($("state")) $("state").value = state.filters.state;
     $("area").value = state.filters.area;
     $("min_rent").value = state.filters.min_rent;
     $("max_rent").value = state.filters.max_rent;

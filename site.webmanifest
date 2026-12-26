@@ -1,7 +1,7 @@
 {
   "name": "Openporch Homes",
   "short_name": "Openporch",
-  "description": "California house and home rentals at the Owner's Listed Rent Price, with Compare Rent, saved homes, and online applications.",
+  "description": "Florida and California house and home rentals at the Owner's Listed Rent Price, with Compare Rent, saved homes, and online applications.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

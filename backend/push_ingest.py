@@ -20,7 +20,7 @@ BLOCKED_HOSTS = {
     "instance-data",
 }
 FORMAT_HELP = (
-    "Send a California rental .txt report as text/plain, or JSON "
+    "Send a Florida or California rental .txt report as text/plain, or JSON "
     '{"report_text": "...", "source_label": "ChatGPT / Grok / ..."}. '
     'JSON may also use "text" or "content", or a direct "houses" array. '
     "The report must include ===BEGIN_CALIFORNIA_RENTAL_REPORT=== and at least one "

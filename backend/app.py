@@ -60,6 +60,9 @@ from rental_report import (
     parse_rent_comparisons,
     parse_rental_report,
     rent_comparisons_from_fields,
+    resolve_house_state,
+    infer_state_from_text,
+    normalize_state_code,
     select_single_source_image_urls,
 )
 from price_review import (
@@ -159,19 +162,19 @@ PERSISTED_SITE_SETTING_KEYS = SITE_SETTING_KEYS + AUTO_PRICE_REVIEW_KEYS + PUSH_
 DEFAULT_PHONE = "(442) 439-3098"
 DEFAULT_OFFICE_ADDRESS = "Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)"
 PLACEHOLDER_PHONES = {"", "Available on request"}
-PLACEHOLDER_ADDRESSES = {"", "California"}
+PLACEHOLDER_ADDRESSES = {"", "California", "Florida", "Florida and California"}
 DEFAULT_SETTINGS = {
     "brand_name": "Openporch Homes",
-    "tagline": "California rentals, listed with care.",
+    "tagline": "Florida and California rentals, listed with care.",
     "agent_name": "Openporch Homes",
     "email": "hello@openporchhomes.com",
     "phone": DEFAULT_PHONE,
     "office_address": DEFAULT_OFFICE_ADDRESS,
     "hours": "Monday–Saturday, 9:00 a.m. – 6:00 p.m. PT",
-    "license_note": "Ask the office for current California DRE licensing details.",
-    "hero_headline": "Find a California rental that feels like home.",
+    "license_note": "Ask the office for current California and Florida licensing details.",
+    "hero_headline": "Find a Florida or California rental that feels like home.",
     "hero_subcopy": "Browse available homes, save favorites, apply online, and chat with an agent.",
-    "about_copy": "Openporch Homes helps renters find residential homes across California. Browse available homes, save favorites, apply online, and chat with an agent.",
+    "about_copy": "Openporch Homes helps renters find residential homes across Florida and California. Browse available homes, save favorites, apply online, and chat with an agent.",
     "discord_webhook_url": "",
     "notify_visit": "1",
     "notify_house_view": "1",
@@ -669,7 +672,7 @@ def public_house(row, include_private=False):
         ),
         "is_new": _is_new(row["created_at"]),
         "featured": "Featured" in amenities,
-        "area": area_for_house(row["city"], row["neighborhood"]),
+        "area": area_for_house(row["city"], row["neighborhood"], row["state"]),
         "view_count": int(row["view_count"] or 0) if "view_count" in row.keys() else 0,
         "rent_comparisons": parse_rent_comparisons(
             row["rent_comparisons_json"] if "rent_comparisons_json" in row.keys() else "[]"
@@ -687,21 +690,37 @@ def public_house(row, include_private=False):
     return data
 
 
-CALIFORNIA_AREAS = (
-    {"id": "los-angeles", "name": "Los Angeles", "cities": ("Los Angeles", "Pasadena", "Santa Monica", "Long Beach")},
-    {"id": "bay-area", "name": "San Francisco / Bay Area", "cities": ("San Francisco", "Oakland", "Berkeley")},
-    {"id": "san-diego", "name": "San Diego", "cities": ("San Diego",)},
-    {"id": "orange-county", "name": "Orange County", "cities": ("Irvine", "Newport Beach", "Anaheim", "Costa Mesa", "Huntington Beach")},
-    {"id": "sacramento", "name": "Sacramento", "cities": ("Sacramento",)},
-    {"id": "santa-barbara", "name": "Santa Barbara", "cities": ("Santa Barbara",)},
-    {"id": "silicon-valley", "name": "Silicon Valley / San Jose", "cities": ("San Jose", "Palo Alto", "Mountain View", "Sunnyvale", "Cupertino")},
-    {"id": "palm-springs", "name": "Palm Springs", "cities": ("Palm Springs", "Palm Desert", "Cathedral City")},
+RENTAL_AREAS = (
+    {"id": "miami", "name": "Miami", "state": "FL", "cities": ("Miami", "Miami Beach", "Coral Gables", "Hialeah", "Doral")},
+    {"id": "orlando", "name": "Orlando", "state": "FL", "cities": ("Orlando", "Kissimmee", "Winter Park")},
+    {"id": "tampa", "name": "Tampa", "state": "FL", "cities": ("Tampa", "St. Petersburg", "Saint Petersburg", "Clearwater", "Brandon")},
+    {"id": "jacksonville", "name": "Jacksonville", "state": "FL", "cities": ("Jacksonville", "Jacksonville Beach", "St. Augustine", "Saint Augustine")},
+    {"id": "fort-lauderdale", "name": "Fort Lauderdale", "state": "FL", "cities": ("Fort Lauderdale", "Hollywood", "Pompano Beach", "Plantation")},
+    {"id": "west-palm-beach", "name": "West Palm Beach", "state": "FL", "cities": ("West Palm Beach", "Boca Raton", "Jupiter", "Delray Beach")},
+    {"id": "naples-sarasota", "name": "Naples / Sarasota", "state": "FL", "cities": ("Naples", "Sarasota", "Fort Myers", "Bradenton")},
+    {"id": "los-angeles", "name": "Los Angeles", "state": "CA", "cities": ("Los Angeles", "Pasadena", "Santa Monica", "Long Beach")},
+    {"id": "bay-area", "name": "San Francisco / Bay Area", "state": "CA", "cities": ("San Francisco", "Oakland", "Berkeley")},
+    {"id": "san-diego", "name": "San Diego", "state": "CA", "cities": ("San Diego",)},
+    {"id": "orange-county", "name": "Orange County", "state": "CA", "cities": ("Irvine", "Newport Beach", "Anaheim", "Costa Mesa", "Huntington Beach")},
+    {"id": "sacramento", "name": "Sacramento", "state": "CA", "cities": ("Sacramento",)},
+    {"id": "santa-barbara", "name": "Santa Barbara", "state": "CA", "cities": ("Santa Barbara",)},
+    {"id": "silicon-valley", "name": "Silicon Valley / San Jose", "state": "CA", "cities": ("San Jose", "Palo Alto", "Mountain View", "Sunnyvale", "Cupertino")},
+    {"id": "palm-springs", "name": "Palm Springs", "state": "CA", "cities": ("Palm Springs", "Palm Desert", "Cathedral City")},
+    {"id": "fresno", "name": "Fresno", "state": "CA", "cities": ("Fresno", "Clovis")},
+    {"id": "inland-empire", "name": "Inland Empire", "state": "CA", "cities": ("Riverside", "San Bernardino", "Ontario", "Rancho Cucamonga")},
 )
+CALIFORNIA_AREAS = RENTAL_AREAS
 
 
-def area_for_house(city, neighborhood=""):
+def area_for_house(city, neighborhood="", state=""):
     hay = f"{city or ''} {neighborhood or ''}".lower()
-    for area in CALIFORNIA_AREAS:
+    wanted = normalize_state_code(state)
+    if wanted not in {"CA", "FL"}:
+        wanted = infer_state_from_text(state) or infer_state_from_text(f"{city or ''} {neighborhood or ''}")
+    for area in RENTAL_AREAS:
+        area_state = area.get("state") or ""
+        if wanted in {"CA", "FL"} and area_state and area_state != wanted:
+            continue
         if any(item.lower() in hay for item in area["cities"]):
             return area["id"]
     return ""
@@ -709,12 +728,13 @@ def area_for_house(city, neighborhood=""):
 
 def load_site_design():
     path = BASE_DIR / "site_design.json"
+    fallback = {"areas": [dict(area, cities=list(area["cities"])) for area in RENTAL_AREAS]}
     if not path.exists():
-        return {"areas": [dict(area, cities=list(area["cities"])) for area in CALIFORNIA_AREAS]}
+        return fallback
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"areas": [dict(area, cities=list(area["cities"])) for area in CALIFORNIA_AREAS]}
+        return fallback
 
 
 def _is_new(created_at):
@@ -1007,12 +1027,27 @@ def create_app(test_config=None):
                 (DEFAULT_OFFICE_ADDRESS,),
             )
         about_row = conn.execute("SELECT value FROM settings WHERE key = 'about_copy'").fetchone()
-        old_about = "Openporch Homes helps renters find residential homes across California. Every listing is reviewed before it appears on this site."
-        if about_row and (about_row[0] or "") == old_about:
+        old_about_values = {
+            "Openporch Homes helps renters find residential homes across California. Every listing is reviewed before it appears on this site.",
+            "Openporch Homes helps renters find residential homes across California. Browse available homes, save favorites, apply online, and chat with an agent.",
+        }
+        if about_row and (about_row[0] or "") in old_about_values:
             conn.execute(
                 "UPDATE settings SET value = ? WHERE key = 'about_copy'",
                 (DEFAULT_SETTINGS["about_copy"],),
             )
+        legacy_defaults = {
+            "tagline": "California rentals, listed with care.",
+            "hero_headline": "Find a California rental that feels like home.",
+            "license_note": "Ask the office for current California DRE licensing details.",
+        }
+        for key, old_value in legacy_defaults.items():
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+            if row and (row[0] or "") == old_value:
+                conn.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    (DEFAULT_SETTINGS[key], key),
+                )
         columns = [item[1] for item in conn.execute("PRAGMA table_info(houses)").fetchall()]
         if "view_count" not in columns:
             conn.execute("ALTER TABLE houses ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0")
@@ -1429,12 +1464,12 @@ def create_app(test_config=None):
         score = 0
         if visitor_city and city == visitor_city:
             score += 300
-        visitor_area = area_for_house(geo.get("city") or "", "")
+        visitor_area = area_for_house(geo.get("city") or "", "", geo.get("region") or "")
         if visitor_area and house.get("area") == visitor_area:
             score += 200
         if visitor_region and state == visitor_region:
             score += 100
-        elif visitor_country in {"US", "USA"} and state == "CA":
+        elif visitor_country in {"US", "USA"} and state in {"CA", "FL"}:
             score += 20
         return score
 
@@ -2012,24 +2047,30 @@ def create_app(test_config=None):
         if isinstance(raw, list):
             raw = next((item for item in raw if isinstance(item, dict)), {})
         if not isinstance(raw, dict):
-            raise ValueError("Gemini returned data that was neither a California rental report nor house JSON.")
+            raise ValueError("Gemini returned data that was neither a Florida or California rental report nor house JSON.")
         LOG.info("lookup parsed legacy JSON house info for address=%s", address)
         return normalize_lookup(raw, address), {"warnings": [], "errors": [], "format": "json"}
 
     def normalize_lookup(data, fallback_address):
         amenities = as_amenities(data.get("amenities"))
         photo_urls = select_single_source_image_urls(as_url_list(data.get("photo_urls")))
-        state = as_text(data.get("state")) or "CA"
-        if len(state) > 2:
-            state = "CA" if "california" in state.lower() else state[:2].upper()
+        address = as_text(data.get("address")) or fallback_address
+        zip_code = as_text(data.get("zip_code") or data.get("zip"))
+        state = resolve_house_state(
+            as_text(data.get("state")),
+            address,
+            fallback_address,
+            as_text(data.get("city")),
+            zip_code=zip_code,
+        )
         comparisons = rent_comparisons_from_fields(data)
         reported_rent = as_number(data.get("rent_price") or data.get("rent") or data.get("MONTHLY_RENT_USD"))
         return {
-            "title": as_text(data.get("title")) or as_text(data.get("address")) or fallback_address,
-            "address": as_text(data.get("address")) or fallback_address,
+            "title": as_text(data.get("title")) or address or fallback_address,
+            "address": address,
             "city": as_text(data.get("city")),
-            "state": state or "CA",
-            "zip_code": as_text(data.get("zip_code") or data.get("zip")),
+            "state": state,
+            "zip_code": zip_code,
             "neighborhood": as_text(data.get("neighborhood")),
             "rent_price": reported_rent,
             "deposit": as_number(data.get("deposit")),
@@ -2079,7 +2120,12 @@ def create_app(test_config=None):
                 fields.get("title") or "",
                 fields.get("address") or "",
                 fields.get("city") or "",
-                fields.get("state") or "CA",
+                resolve_house_state(
+                    fields.get("state"),
+                    fields.get("address"),
+                    fields.get("city"),
+                    zip_code=fields.get("zip_code"),
+                ),
                 fields.get("zip_code") or "",
                 fields.get("neighborhood") or "",
                 rent_price,
@@ -2132,6 +2178,14 @@ def create_app(test_config=None):
                 updates[field] = status
             elif field == "virtual_tour_url":
                 updates[field] = clean_virtual_tour_url(value)
+            elif field == "state":
+                explicit = normalize_state_code(as_text(value))
+                updates[field] = explicit if explicit in {"CA", "FL"} else resolve_house_state(
+                    as_text(value),
+                    payload.get("address") or row["address"],
+                    payload.get("city") or row["city"],
+                    zip_code=payload.get("zip_code") or row["zip_code"],
+                )
             else:
                 updates[field] = as_text(value)
         next_url = updates["virtual_tour_url"] if "virtual_tour_url" in updates else clean_virtual_tour_url(row["virtual_tour_url"])
@@ -2209,6 +2263,11 @@ def create_app(test_config=None):
         pet = as_text(request.args.get("pet_friendly")).lower()
         tour = as_text(request.args.get("has_virtual_tour")).lower()
         area = as_text(request.args.get("area")).lower()
+        state_filter = as_text(request.args.get("state")).upper()
+        if state_filter in {"FLORIDA"}:
+            state_filter = "FL"
+        elif state_filter in {"CALIFORNIA"}:
+            state_filter = "CA"
         sort = as_text(request.args.get("sort")) or "newest"
         houses = [public_house(row) for row in rows]
         filtered = []
@@ -2220,6 +2279,9 @@ def create_app(test_config=None):
                     house.get("city") or "",
                     house.get("neighborhood") or "",
                     house.get("zip_code") or "",
+                    house.get("state") or "",
+                    "Florida" if (house.get("state") or "").upper() == "FL" else "",
+                    "California" if (house.get("state") or "").upper() == "CA" else "",
                 ]
             ).lower()
             if q and q not in hay:
@@ -2240,6 +2302,8 @@ def create_app(test_config=None):
             if tour in {"1", "true", "yes"} and not house.get("has_virtual_tour"):
                 continue
             if area and (house.get("area") or "") != area:
+                continue
+            if state_filter in {"CA", "FL"} and (house.get("state") or "").upper() != state_filter:
                 continue
             filtered.append(house)
         if sort == "rent_asc":
@@ -2332,6 +2396,7 @@ def create_app(test_config=None):
                     "blurb": area.get("blurb") or "",
                     "image": area.get("image") or "",
                     "cities": area.get("cities") or [],
+                    "state": area.get("state") or "",
                     "count": len(matched),
                     "median_rent": median,
                 }
@@ -2822,7 +2887,7 @@ def create_app(test_config=None):
                     "title": as_text(address),
                     "address": as_text(address),
                     "city": "",
-                    "state": "CA",
+                    "state": resolve_house_state("", as_text(address)),
                     "zip_code": "",
                     "status": "pending",
                     "list_name": "this batch",
@@ -2900,7 +2965,7 @@ def create_app(test_config=None):
                     "title": address,
                     "address": address,
                     "city": city if len(addresses) == 1 else "",
-                    "state": state or "CA",
+                    "state": resolve_house_state(state, address, city, zip_code=zip_code),
                     "zip_code": zip_code if len(addresses) == 1 else "",
                     "status": "pending",
                     "list_name": "this batch",
@@ -2973,7 +3038,12 @@ def create_app(test_config=None):
         fields["amenities"] = as_amenities(payload.get("amenities"))
         for field in NUMERIC_FIELDS:
             fields[field] = as_number(payload.get(field))
-        fields["state"] = as_text(payload.get("state")) or "CA"
+        fields["state"] = resolve_house_state(
+            as_text(payload.get("state")),
+            fields.get("address"),
+            fields.get("city"),
+            zip_code=fields.get("zip_code"),
+        )
         fields["photos"] = []
         fields["photo_urls"] = as_url_list(payload.get("photo_urls"))
         fields["rent_comparisons"] = rent_comparisons_from_fields(payload)
@@ -3179,10 +3249,10 @@ def create_app(test_config=None):
         source = text if isinstance(text, str) and text.strip() else ""
         if requested_format in {"report", "txt", "text"}:
             if not source:
-                raise ValueError("Paste a California rental .txt report or upload california_rental_report.txt.")
+                raise ValueError("Paste a Florida or California rental .txt report or upload the address-named .txt file.")
             if not looks_like_rental_report(source):
                 raise ValueError(
-                    "This does not look like a California rental .txt report. "
+                    "This does not look like a Florida or California rental .txt report. "
                     "Paste the report starting with ===BEGIN_CALIFORNIA_RENTAL_REPORT===, or switch to JSON import."
                 )
             parsed = parse_rental_report(source)
@@ -3213,7 +3283,7 @@ def create_app(test_config=None):
                 return [payload], diagnostics, "json"
         if isinstance(payload, str) and payload.strip():
             return houses_from_import(None, payload)
-        raise ValueError("Paste a California rental .txt report, a house JSON object, or a JSON list of houses.")
+        raise ValueError("Paste a Florida or California rental .txt report, a house JSON object, or a JSON list of houses.")
 
     def public_api_base_url():
         configured = as_text(app.config.get("PUBLIC_API_URL") or os.environ.get("PUBLIC_API_URL")).rstrip("/")
@@ -3295,7 +3365,12 @@ def create_app(test_config=None):
             "title": as_text(fields.get("title") or fallback),
             "city": as_text(fields.get("city")),
             "zip_code": as_text(fields.get("zip_code")),
-            "state": as_text(fields.get("state") or "CA"),
+            "state": resolve_house_state(
+                fields.get("state"),
+                fields.get("address") or fallback,
+                fields.get("city"),
+                zip_code=fields.get("zip_code"),
+            ),
             "rent_price": fields.get("rent_price"),
             "beds": fields.get("beds"),
             "baths": fields.get("baths"),
@@ -4686,7 +4761,7 @@ def create_app(test_config=None):
         return "https://quantumprotect.github.io/openporch-homes/"
 
     def house_share_copy(house):
-        title = house.get("title") or house.get("address") or "California rental"
+        title = house.get("title") or house.get("address") or "Florida or California rental"
         rent = house.get("rent_price")
         rent_text = f"${int(rent):,}/mo" if rent is not None else "Rent on request"
         def count_label(value, suffix):
@@ -4703,7 +4778,7 @@ def create_app(test_config=None):
         ]
         if house.get("sqft"):
             bits.append(f"{int(house['sqft'])} sqft")
-        place = ", ".join(part for part in [house.get("city"), house.get("neighborhood")] if part)
+        place = ", ".join(part for part in [house.get("city"), house.get("state"), house.get("neighborhood")] if part)
         if place:
             bits.append(place)
         description = " · ".join(bits)
@@ -4860,7 +4935,7 @@ def create_app(test_config=None):
                 "@type": "PostalAddress",
                 "streetAddress": house.get("address") or "",
                 "addressLocality": house.get("city") or "",
-                "addressRegion": house.get("state") or "CA",
+                "addressRegion": house.get("state") or resolve_house_state("", house.get("address"), house.get("city"), zip_code=house.get("zip_code")),
                 "postalCode": house.get("zip_code") or "",
                 "addressCountry": "US",
             },
@@ -4963,25 +5038,25 @@ def create_app(test_config=None):
         lines = [
             "# Openporch Homes",
             "",
-            "> Openporch Homes lists California residential house and home rentals at the Owner's Listed Rent Price, the rent agreed directly with the property owner.",
+            "> Openporch Homes lists Florida and California residential house and home rentals at the Owner's Listed Rent Price, the rent agreed directly with the property owner.",
             "",
             f"Base URL: {site}",
             "",
-            "Openporch Homes helps renters find houses and homes across California, including Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, the Central Valley, and surrounding communities.",
+            "Openporch Homes helps renters find houses and homes across Florida and California, including Miami, Orlando, Tampa, Jacksonville, Fort Lauderdale, West Palm Beach, Naples, Sarasota, Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, and surrounding communities.",
             "",
             "The Owner's Listed Rent Price is the monthly rent negotiated with the property owner and listed with no hidden markup. Compare Rent shows how that price sits beside prices on other major rental websites.",
             "",
-            f"Currently published California rental homes: {len(houses)}.",
+            f"Currently published Florida and California rental homes: {len(houses)}.",
         ]
         if areas:
-            lines.append("Homes by California area: " + "; ".join(areas) + ".")
+            lines.append("Homes by Florida and California area: " + "; ".join(areas) + ".")
         lines.extend(
             [
                 "",
                 "## Pages",
                 "",
-                f"- [California house rentals]({site}): Search available homes, compare rent, save favorites, and apply online",
-                f"- [Available listings]({origin}/api/houses): Current public California rental homes",
+                f"- [Florida and California house rentals]({site}): Search available homes, compare rent, save favorites, and apply online",
+                f"- [Available listings]({origin}/api/houses): Current public Florida and California rental homes",
                 f"- [Contact]({site}#contact): Office details and a way to chat with an agent",
                 "",
             ]

@@ -190,7 +190,7 @@ input, select, textarea { caret-color: var(--terracotta); }
   box-shadow: var(--shadow-pop);
   padding: 14px;
   display: grid;
-  grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(280px, 2.4fr) repeat(4, minmax(0, 1fr));
   gap: 10px;
   color: var(--ink);
   backdrop-filter: blur(10px);
@@ -212,17 +212,21 @@ input, select, textarea { caret-color: var(--terracotta); }
 }
 .field textarea { min-height: 110px; resize: vertical; }
 
+.hero-states,
 .hero-areas {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 16px;
 }
+.hero-areas { margin-top: 10px; }
+.hero-states .chip,
 .hero-areas .chip {
   background: rgba(255, 249, 242, 0.16);
   border-color: rgba(255, 249, 242, 0.35);
   color: #fff;
 }
+.hero-states .chip[aria-pressed="true"],
 .hero-areas .chip[aria-pressed="true"] {
   background: #fff;
   color: var(--terracotta);
@@ -866,6 +870,7 @@ input, select, textarea { caret-color: var(--terracotta); }
 
 @media (max-width: 1100px) {
   .search-panel { grid-template-columns: 1fr 1fr 1fr; }
+  .search-panel label:first-child { grid-column: 1 / -1; }
   .area-grid, .hood-grid, .market-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 960px) {
@@ -1239,11 +1244,13 @@ html[data-theme="christmas"] .chip[aria-pressed="true"] {
   background: rgba(31, 77, 58, 0.1);
   color: #1F4D3A;
 }
+html[data-theme="christmas"] .hero-states .chip,
 html[data-theme="christmas"] .hero-areas .chip {
   background: rgba(251, 247, 240, 0.16);
   border-color: rgba(251, 247, 240, 0.38);
   color: #fff;
 }
+html[data-theme="christmas"] .hero-states .chip[aria-pressed="true"],
 html[data-theme="christmas"] .hero-areas .chip[aria-pressed="true"] {
   background: #fff;
   color: #1F4D3A;

@@ -351,6 +351,13 @@
         ${HOUSE_FIELDS.map((field) => {
           if (field === "available_date") return availableDateFieldHtml(house);
           if (field === "pet_policy") return petPolicyFieldHtml(house);
+          if (field === "state") {
+            const current = String(fieldValue(house, field) || "").toUpperCase();
+            return `<label class="field"><span>state</span><select name="state">
+              <option value="FL"${current === "FL" ? " selected" : ""}>Florida</option>
+              <option value="CA"${current === "CA" || !current ? " selected" : ""}>California</option>
+            </select></label>`;
+          }
           const full = ["description", "amenities", "ai_notes", "address"].includes(field) ? " full" : "";
           const tag = ["description", "ai_notes"].includes(field) ? "textarea" : "input";
           return `<label class="field${full}"><span>${field.replaceAll("_", " ")}</span>${
@@ -1058,7 +1065,7 @@
 
   function fillPromptTemplate(addresses) {
     const template = state.promptTemplate || $("prompt-output").value || "";
-    const lines = (addresses.length ? addresses : ["<Paste California Address 1 here>"]).map((address, index) => (index + 1) + ". " + address);
+    const lines = (addresses.length ? addresses : ["<Paste Florida or California Address 1 here>"]).map((address, index) => (index + 1) + ". " + address);
     const block = "[ADDRESSES_START]\n" + lines.join("\n") + "\n[ADDRESSES_END]";
     const start = template.lastIndexOf("[ADDRESSES_START]");
     const end = template.lastIndexOf("[ADDRESSES_END]");
@@ -1079,7 +1086,7 @@
       return [
         "",
         "OPENPORCH 1-CLICK PUSH DELIVERY",
-        "After you finish the California rental report, keep the exact report text unchanged.",
+        "After you finish the Florida and California rental report, keep the exact report text unchanged.",
         "The only extra content allowed after the report is one clickable Markdown link at the end of your reply:",
         "[Push these homes to OpenPorch for admin review](" + adminBase + "#push=<url-safe-base64-json>)",
         "Encode a JSON object as URL-safe Base64 with no padding: {\"report_text\":\"<the exact report>\",\"source_label\":\"<your AI name>\"}.",
@@ -1090,7 +1097,7 @@
     return [
       "",
       "OPENPORCH DIRECT WEBHOOK PUSH",
-      "After you finish the California rental report, POST the exact formatted report text to:",
+      "After you finish the Florida and California rental report, POST the exact formatted report text to:",
       endpoint,
       "Use Content-Type: text/plain, or JSON {\"report_text\":\"<the exact report>\",\"source_label\":\"<your AI name>\"}.",
       "You may also send header X-OpenPorch-Push-Token or Authorization: Bearer <token> to POST " + headerEndpoint + ".",
@@ -1106,7 +1113,7 @@
     const list = $("prompt-address-list");
     const values = addresses.length ? addresses : [""];
     list.innerHTML = values.map((address, index) => `<div class="prompt-address-row">
-      <label class="field"><span>Address ${index + 1}</span><input class="prompt-address" type="text" value="${escapeHtml(address)}" placeholder="123 Main St, Oakland, CA" autocomplete="street-address"></label>
+      <label class="field"><span>Address ${index + 1}</span><input class="prompt-address" type="text" value="${escapeHtml(address)}" placeholder="1200 Brickell Ave, Miami, FL" autocomplete="street-address"></label>
       ${values.length > 1 ? `<button class="btn btn-secondary" type="button" data-remove-address="${index}">Remove</button>` : ""}
     </div>`).join("");
     $("prompt-addresses").value = values.filter(Boolean).join("\n");
@@ -1180,7 +1187,7 @@
     $("import-mode-json").setAttribute("aria-pressed", report ? "false" : "true");
     $("import-paste-label").textContent = report ? "Paste AI .txt report" : "Paste AI JSON";
     $("import-json").placeholder = report
-      ? "Paste the California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."
+      ? "Paste the Florida or California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."
       : '{"title":"..."} or [{"title":"..."}]';
     $("import-file").disabled = !report;
   }
@@ -1360,6 +1367,7 @@
         const data = await checkDuplicateAddresses([$("manual-address").value], {
           city: $("manual-city").value,
           zip_code: $("manual-zip").value,
+          state: $("manual-state") ? $("manual-state").value : "",
         });
         renderDuplicateBanner("manual-duplicate", data);
       } catch (_err) {
@@ -1367,15 +1375,16 @@
       }
     });
   }
-  ["manual-address", "manual-city", "manual-zip"].forEach((id) => {
-    $(id).addEventListener("input", scheduleManualDuplicateCheck);
+  ["manual-address", "manual-city", "manual-zip", "manual-state"].forEach((id) => {
+    if ($(id)) $(id).addEventListener("input", scheduleManualDuplicateCheck);
+    if ($(id)) $(id).addEventListener("change", scheduleManualDuplicateCheck);
   });
 
   $("manual-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
     const payload = Object.fromEntries(form.entries());
-    const preview = await checkDuplicateAddresses([payload.address], { city: payload.city, zip_code: payload.zip_code });
+    const preview = await checkDuplicateAddresses([payload.address], { city: payload.city, zip_code: payload.zip_code, state: payload.state });
     renderDuplicateBanner("manual-duplicate", preview);
     const data = await api("/api/admin/houses", { method: "POST", body: JSON.stringify(payload) });
     event.target.reset();
