@@ -229,8 +229,39 @@ input, select, textarea { caret-color: var(--terracotta); }
   border-color: #fff;
 }
 
+.faq-list { display: grid; gap: 12px; }
+.faq-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+  padding: 4px 18px;
+}
+.faq-item summary {
+  cursor: pointer;
+  font-weight: 700;
+  padding: 14px 28px 14px 0;
+  list-style: none;
+  position: relative;
+}
+.faq-item summary::-webkit-details-marker { display: none; }
+.faq-item summary::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--terracotta);
+  border-bottom: 2px solid var(--terracotta);
+  transform: translateY(-70%) rotate(45deg);
+}
+.faq-item[open] summary::after { transform: translateY(-20%) rotate(225deg); }
+.faq-item p { margin: 0 0 16px; color: var(--muted); max-width: 68ch; }
+#faq { padding-bottom: 72px; }
+
 .section { padding: 56px 0 12px; }
-#listings, #areas, #apply, #contact, #featured, #owner-rent { scroll-margin-top: calc(var(--header-h) + 16px); }
+#listings, #areas, #apply, #contact, #featured, #owner-rent, #faq { scroll-margin-top: calc(var(--header-h) + 16px); }
 .section-head { margin-bottom: 22px; }
 .section h2, .toolbar h2 { margin: 0 0 8px; font-size: 1.7rem; letter-spacing: -0.03em; }
 .section .lead, .lead { color: var(--muted); margin: 0 0 20px; max-width: 64ch; }
@@ -1193,6 +1224,14 @@ html[data-theme="christmas"] .holiday-offer {
 html[data-theme="christmas"] .holiday-tier {
   background: rgba(251, 247, 240, 0.88);
   border-color: #d8cba8;
+}
+html[data-theme="christmas"] .faq-item {
+  background: #FBF7F0;
+  border-color: #d8cba8;
+}
+html[data-theme="christmas"] .faq-item summary::after {
+  border-right-color: #1F4D3A;
+  border-bottom-color: #1F4D3A;
 }
 html[data-theme="christmas"] .nav.open { background: var(--surface); }
 html[data-theme="christmas"] .chip[aria-pressed="true"] {

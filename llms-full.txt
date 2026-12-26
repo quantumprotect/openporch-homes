@@ -1,0 +1,50 @@
+# Openporch Homes
+
+> Openporch Homes is a California residential rental site for people looking for a house or home to rent. Every public listing shows the Owner's Listed Rent Price, the monthly rent agreed directly with the property owner.
+
+Base URL: https://quantumprotect.github.io/openporch-homes/
+
+## What Openporch Homes offers
+
+Openporch Homes lists residential rentals across California, including houses, apartments, condos, townhomes, and studios. Renters can search by city, neighborhood, address, or ZIP code, then narrow the list by California region, bedrooms, bathrooms, rent, and home type.
+
+Coverage includes Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, the Central Valley, Santa Barbara, Palm Springs, and surrounding communities.
+
+## Owner's Listed Rent Price
+
+Openporch Homes negotiates directly with property owners to list each home at a competitive direct-owner rental price. The figure on the listing is that Owner's Listed Rent Price, with no hidden markup added on top.
+
+## Compare Rent
+
+Each home includes Compare Rent. Opening it shows how the Openporch Homes listed price compares with prices shown on other major rental websites, so a renter can see the difference before applying.
+
+## How renters use the site
+
+- Browse verified California house and home rentals with photos, rent, beds, baths, and neighborhood details.
+- Filter by California region, bedrooms, and price.
+- Save favorite homes to a renter account and return to them later.
+- View a virtual tour when a listing includes one.
+- Submit an online rental application for a chosen home.
+- Chat with an agent about a listing, a showing, or a question before applying.
+
+The rental application does not ask for a Social Security number, government ID, or payment details.
+
+## Lease terms and deposits
+
+Each listing shows its own lease term and security deposit. Many homes use a one-year lease, and the security deposit is often equal to one month of the listed rent. The listing is the place to confirm the exact terms before applying.
+
+## Pages
+
+- [California house rentals](https://quantumprotect.github.io/openporch-homes/): Homepage with search, areas, listings, application, and contact
+- [Available listings](https://realty-api.axionswap.com/api/houses): Current public California rental homes
+- [California areas](https://realty-api.axionswap.com/api/areas): Area names and live listing counts
+- [Contact](https://quantumprotect.github.io/openporch-homes/#contact): Agent, email, phone, office, and hours
+
+## Contact
+
+- Agent: Openporch Homes
+- Email: hello@openporchhomes.com
+- Phone: (442) 439-3098
+- Office: Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)
+- Hours: Monday–Saturday, 9:00 a.m. – 6:00 p.m. PT
+- Website: https://quantumprotect.github.io/openporch-homes/

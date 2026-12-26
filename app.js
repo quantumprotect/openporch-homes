@@ -193,6 +193,14 @@
     if (house) openDetail(house);
   }
 
+  function applySearchFromUrl() {
+    const query = (new URLSearchParams(location.search).get("q") || "").trim();
+    if (!query) return;
+    state.filters.q = query;
+    if ($("q")) $("q").value = query;
+    if ($("dq")) $("dq").value = query;
+  }
+
   function applySettings(settings) {
     state.settings = settings || {};
     document.querySelectorAll("[data-setting]").forEach((node) => {
@@ -207,7 +215,7 @@
         node.textContent = value;
       }
     });
-    if (settings.brand_name) document.title = settings.brand_name + " — California Rentals";
+    if (settings.brand_name) document.title = settings.brand_name + " — California House Rentals at Direct Owner-Negotiated Prices";
     applySiteAppearance(settings);
     renderAllPhoneReveals();
     applySignupMode();
@@ -1656,6 +1664,7 @@
   renderAuthChrome();
   renderAllPhoneReveals();
   observeReveals();
+  applySearchFromUrl();
   try {
     applySiteAppearance({
       website_theme: localStorage.getItem(THEME_KEY) || "default",

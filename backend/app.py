@@ -27,6 +27,7 @@ from functools import wraps
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from html import escape as html_escape
+from xml.sax.saxutils import escape as xml_escape
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
@@ -4208,6 +4209,210 @@ def create_app(test_config=None):
         houses = saved_house_rows(current_saver_id())
         return jsonify({"ok": True, "saved": False, "ids": [item["id"] for item in houses]})
 
+    DISCOVERY_BOTS = (
+        "*",
+        "Googlebot",
+        "Bingbot",
+        "OAI-SearchBot",
+        "GPTBot",
+        "ChatGPT-User",
+        "PerplexityBot",
+        "ClaudeBot",
+        "Claude-SearchBot",
+        "anthropic-ai",
+        "Google-Extended",
+        "Applebot-Extended",
+    )
+
+    def sitemap_lastmod(value):
+        text = as_text(value)
+        if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+            return text[:10]
+        return datetime.now(timezone.utc).date().isoformat()
+
+    def published_houses():
+        rows = db().execute(
+            "SELECT * FROM houses WHERE status = 'public' ORDER BY updated_at DESC"
+        ).fetchall()
+        return [public_house(row) for row in rows]
+
+    def listing_schema_type(property_type):
+        kind = as_text(property_type).strip().lower()
+        if kind == "house":
+            return "SingleFamilyResidence"
+        if kind in {"apartment", "studio"}:
+            return "Apartment"
+        return "Residence"
+
+    def listing_json_ld(house, share_url, image_url):
+        title, description, _address = house_share_copy(house)
+        residence = {
+            "@type": listing_schema_type(house.get("property_type")),
+            "name": title,
+            "description": description,
+            "url": share_url,
+            "address": {
+                "@type": "PostalAddress",
+                "streetAddress": house.get("address") or "",
+                "addressLocality": house.get("city") or "",
+                "addressRegion": house.get("state") or "CA",
+                "postalCode": house.get("zip_code") or "",
+                "addressCountry": "US",
+            },
+        }
+        if image_url:
+            residence["image"] = image_url
+        if house.get("beds") is not None:
+            residence["numberOfBedrooms"] = house.get("beds")
+        if house.get("baths") is not None:
+            residence["numberOfBathroomsTotal"] = house.get("baths")
+        if house.get("sqft"):
+            residence["floorSize"] = {
+                "@type": "QuantitativeValue",
+                "value": house.get("sqft"),
+                "unitCode": "FTK",
+            }
+        if house.get("rent_price") is not None:
+            rent = house.get("rent_price")
+            residence["offers"] = {
+                "@type": "Offer",
+                "price": rent,
+                "priceCurrency": "USD",
+                "availability": "https://schema.org/InStock",
+                "url": share_url,
+                "priceSpecification": {
+                    "@type": "UnitPriceSpecification",
+                    "price": rent,
+                    "priceCurrency": "USD",
+                    "unitText": "MONTH",
+                },
+            }
+        payload = {"@context": "https://schema.org", **residence}
+        return json.dumps(payload, ensure_ascii=True).replace("<", "\\u003c")
+
+    def discovery_robots_txt():
+        origin = request_origin()
+        lines = []
+        for agent in DISCOVERY_BOTS:
+            lines.extend(
+                [
+                    f"User-agent: {agent}",
+                    "Allow: /",
+                    "Allow: /share/",
+                    "Allow: /sitemap.xml",
+                    "Allow: /llms.txt",
+                    "Disallow: /api/admin/",
+                    "",
+                ]
+            )
+        lines.append(f"Sitemap: {origin}/sitemap.xml")
+        lines.append("")
+        return "\n".join(lines)
+
+    def discovery_sitemap_xml():
+        site = public_site_url()
+        houses = published_houses()
+        latest = sitemap_lastmod(houses[0].get("updated_at") if houses else "")
+        parts = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+            "  <url>",
+            f"    <loc>{xml_escape(site)}</loc>",
+            f"    <lastmod>{xml_escape(latest)}</lastmod>",
+            "    <changefreq>daily</changefreq>",
+            "    <priority>1.0</priority>",
+            "  </url>",
+        ]
+        origin = request_origin()
+        for house in houses:
+            loc = f"{origin}/share/{quote(house['id'])}"
+            parts.extend(
+                [
+                    "  <url>",
+                    f"    <loc>{xml_escape(loc)}</loc>",
+                    f"    <lastmod>{xml_escape(sitemap_lastmod(house.get('updated_at')))}</lastmod>",
+                    "    <changefreq>daily</changefreq>",
+                    "    <priority>0.8</priority>",
+                    "  </url>",
+                ]
+            )
+        parts.append("</urlset>")
+        parts.append("")
+        return "\n".join(parts)
+
+    def discovery_llms_txt():
+        site = public_site_url()
+        origin = request_origin()
+        houses = published_houses()
+        settings = get_settings()
+        email = settings.get("email") or DEFAULT_SETTINGS["email"]
+        phone = settings.get("phone") or DEFAULT_PHONE
+        office = settings.get("office_address") or DEFAULT_OFFICE_ADDRESS
+        hours = settings.get("hours") or DEFAULT_SETTINGS["hours"]
+        areas = []
+        catalog = load_site_design()
+        for area in catalog.get("areas") or []:
+            count = sum(1 for house in houses if house.get("area") == area.get("id"))
+            if count:
+                areas.append(f"{area.get('name')}: {count}")
+        lines = [
+            "# Openporch Homes",
+            "",
+            "> Openporch Homes lists California residential house and home rentals at the Owner's Listed Rent Price, the rent agreed directly with the property owner.",
+            "",
+            f"Base URL: {site}",
+            "",
+            "Openporch Homes helps renters find houses and homes across California, including Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, the Central Valley, and surrounding communities.",
+            "",
+            "The Owner's Listed Rent Price is the monthly rent negotiated with the property owner and listed with no hidden markup. Compare Rent shows how that price sits beside prices on other major rental websites.",
+            "",
+            f"Currently published California rental homes: {len(houses)}.",
+        ]
+        if areas:
+            lines.append("Homes by California area: " + "; ".join(areas) + ".")
+        lines.extend(
+            [
+                "",
+                "## Pages",
+                "",
+                f"- [California house rentals]({site}): Search available homes, compare rent, save favorites, and apply online",
+                f"- [Available listings]({origin}/api/houses): Current public California rental homes",
+                f"- [Contact]({site}#contact): Office details and a way to chat with an agent",
+                "",
+            ]
+        )
+        if houses:
+            lines.extend(["## Available homes", ""])
+            for house in houses:
+                title, description, _address = house_share_copy(house)
+                share = f"{origin}/share/{quote(house['id'])}"
+                lines.append(f"- [{title}]({share}): {description}")
+            lines.append("")
+        lines.extend(
+            [
+                "## Contact",
+                "",
+                f"- Email: {email}",
+                f"- Phone: {phone}",
+                f"- Office: {office}",
+                f"- Hours: {hours}",
+                "",
+            ]
+        )
+        return "\n".join(lines)
+
+    @app.get("/robots.txt")
+    def robots_txt():
+        return Response(discovery_robots_txt(), mimetype="text/plain")
+
+    @app.get("/sitemap.xml")
+    def sitemap_xml():
+        return Response(discovery_sitemap_xml(), mimetype="application/xml")
+
+    @app.get("/llms.txt")
+    def llms_txt():
+        return Response(discovery_llms_txt(), content_type="text/markdown; charset=utf-8")
+
     @app.get("/share/<house_id>")
     def share_listing(house_id):
         house = public_house_or_404(house_id)
@@ -4240,6 +4445,7 @@ def create_app(test_config=None):
         safe_image = html_escape(image_url)
         safe_share = html_escape(share_url)
         safe_listing = html_escape(listing_url)
+        json_ld = listing_json_ld(house, share_url, image_url)
         image_tags = ""
         if image_url:
             image_tags = (
@@ -4258,6 +4464,7 @@ def create_app(test_config=None):
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{safe_title} · Openporch Homes</title>
   <meta name="description" content="{safe_description}">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta property="og:type" content="website">
   <meta property="og:title" content="{safe_title}">
   <meta property="og:description" content="{safe_description}">
@@ -4267,6 +4474,7 @@ def create_app(test_config=None):
   <meta name="twitter:title" content="{safe_title}">
   <meta name="twitter:description" content="{safe_description}">
   <link rel="canonical" href="{safe_share}">
+  <script type="application/ld+json">{json_ld}</script>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
