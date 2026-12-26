@@ -5,11 +5,23 @@
   const RENTER_TOKEN_KEY = "openporch_renter_token";
   const RENTER_USER_KEY = "openporch_renter_user";
   const VISIT_KEY = "openporch_visit_tracked";
+  const FALLBACK_PHOTO = "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80";
+  const AREAS = [
+    { id: "los-angeles", name: "Los Angeles", cities: ["Los Angeles", "Pasadena", "Santa Monica", "Long Beach"] },
+    { id: "bay-area", name: "San Francisco / Bay Area", cities: ["San Francisco", "Oakland", "Berkeley"] },
+    { id: "san-diego", name: "San Diego", cities: ["San Diego"] },
+    { id: "orange-county", name: "Orange County", cities: ["Irvine", "Newport Beach", "Anaheim", "Costa Mesa", "Huntington Beach"] },
+    { id: "sacramento", name: "Sacramento", cities: ["Sacramento"] },
+    { id: "santa-barbara", name: "Santa Barbara", cities: ["Santa Barbara"] },
+    { id: "silicon-valley", name: "Silicon Valley / San Jose", cities: ["San Jose", "Palo Alto", "Mountain View", "Sunnyvale", "Cupertino"] },
+    { id: "palm-springs", name: "Palm Springs", cities: ["Palm Springs", "Palm Desert", "Cathedral City"] },
+  ];
   const state = {
     houses: [],
+    areas: [],
     settings: {},
     favorites: new Set(JSON.parse(localStorage.getItem(FAV_KEY) || "[]")),
-    filters: { q: "", min_rent: "", max_rent: "", beds: "", baths: "", property_type: "", pet: false, tour: false, saved: false, sort: "newest" },
+    filters: { q: "", area: "", min_rent: "", max_rent: "", beds: "", baths: "", property_type: "", pet: false, tour: false, saved: false, sort: "newest" },
     detail: null,
     photoIndex: 0,
     chatHouseId: "",
@@ -20,9 +32,15 @@
     pendingVerifyEmail: "",
     resendTimer: null,
     revealedPhones: {},
+    apiHouseIds: new Set(),
+    design: null,
+    showcase: [],
+    showcaseIndex: 0,
+    showcaseTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function money(value) {
     if (value === null || value === undefined || value === "") return "Rent on request";
@@ -80,10 +98,18 @@
     applySignupMode();
   }
 
+  function houseArea(house) {
+    if (house.area) return house.area;
+    const hay = [house.city, house.neighborhood].filter(Boolean).join(" ").toLowerCase();
+    const match = AREAS.find((area) => area.cities.some((city) => hay.includes(city.toLowerCase())));
+    return match ? match.id : "";
+  }
+
   function matches(house) {
     const f = state.filters;
     const hay = [house.title, house.address, house.city, house.neighborhood, house.zip_code].join(" ").toLowerCase();
     if (f.q && !hay.includes(f.q.toLowerCase())) return false;
+    if (f.area && houseArea(house) !== f.area) return false;
     if (f.min_rent && (house.rent_price == null || house.rent_price < Number(f.min_rent))) return false;
     if (f.max_rent && (house.rent_price == null || house.rent_price > Number(f.max_rent))) return false;
     if (f.beds && (house.beds == null || house.beds < Number(f.beds))) return false;
@@ -104,10 +130,15 @@
     return copy;
   }
 
+  function imgTag(src, alt, extra = "") {
+    const url = photoUrl(src) || FALLBACK_PHOTO;
+    return `<img src="${escapeHtml(url)}" alt="${escapeHtml(alt || "")}" decoding="async" referrerpolicy="no-referrer" ${extra}>`;
+  }
+
   function cardMedia(house) {
     const src = photoUrl(house.cover_url);
     if (!src) return `<div class="placeholder">Photos coming soon</div>`;
-    return `<img src="${src}" alt="${escapeHtml(house.title || house.address)}">`;
+    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(house.title || house.address)}" decoding="async" referrerpolicy="no-referrer">`;
   }
 
   function escapeHtml(value) {
@@ -141,32 +172,82 @@
     document.querySelectorAll(".phone-reveal").forEach(renderPhoneReveal);
   }
 
+  function badges(house) {
+    return `<div class="badge-row">
+      <span class="pill pill-available">Available</span>
+      ${house.is_new ? '<span class="pill pill-new">New</span>' : ""}
+      ${house.featured ? '<span class="pill pill-featured">Featured</span>' : ""}
+      ${house.pet_friendly ? '<span class="pill pill-pet">Pet-friendly</span>' : ""}
+      ${house.has_virtual_tour ? '<span class="pill pill-tour">Tour available</span>' : ""}
+    </div>`;
+  }
+
+  function bindImages(root = document) {
+    root.querySelectorAll("img").forEach((img) => {
+      if (img.dataset.bound === "1") return;
+      img.dataset.bound = "1";
+      const mark = () => img.classList.add("is-loaded");
+      if (img.complete && img.naturalWidth) mark();
+      else img.addEventListener("load", mark, { once: true });
+      img.addEventListener("error", () => {
+        if (img.dataset.fallback === "1") {
+          const placeholder = document.createElement("div");
+          placeholder.className = "placeholder";
+          placeholder.textContent = "Photo unavailable";
+          img.replaceWith(placeholder);
+          return;
+        }
+        img.dataset.fallback = "1";
+        img.src = FALLBACK_PHOTO;
+      }, { once: true });
+    });
+  }
+
+  function listingCard(house) {
+    const saved = state.favorites.has(house.id);
+    return `<article class="card" data-id="${house.id}">
+      <div class="card-media">
+        ${cardMedia(house)}
+        ${badges(house)}
+        <button class="heart" type="button" data-fav="${house.id}" aria-pressed="${saved}" aria-label="Save home">${saved ? "♥" : "♡"}</button>
+      </div>
+      <div class="card-body">
+        <div class="price">${money(house.rent_price)}<span class="meta"> / month</span></div>
+        <div class="addr">${escapeHtml(house.title || house.address)}</div>
+        <div class="meta">${escapeHtml([house.neighborhood, house.city, house.zip_code].filter(Boolean).join(" · "))}</div>
+        <div class="meta">${house.beds ?? "–"} bd · ${house.baths ?? "–"} ba · ${house.sqft ? house.sqft + " sqft" : "Sqft n/a"} · ${escapeHtml(house.property_type || "Home")}</div>
+        <div class="card-actions phone-reveal" data-phone-house="${house.id}"></div>
+      </div>
+    </article>`;
+  }
+
+  function renderSkeletons() {
+    $("listing-grid").innerHTML = Array.from({ length: 6 }, () => `<div class="skeleton-card" aria-hidden="true"></div>`).join("");
+  }
+
   function renderListings() {
+    const grid = $("listing-grid");
+    grid.classList.add("is-filtering");
     const list = sorted(state.houses.filter(matches));
     $("result-count").textContent = list.length === 1 ? "1 home" : list.length + " homes";
     $("empty-state").hidden = list.length > 0;
-    $("listing-grid").innerHTML = list.map((house) => {
-      const saved = state.favorites.has(house.id);
-      return `<article class="card" data-id="${house.id}">
-        <div class="card-media">
-          ${cardMedia(house)}
-          <div class="badge-row">
-            <span class="pill pill-available">Available</span>
-            ${house.is_new ? '<span class="pill pill-new">New</span>' : ""}
-          </div>
-          <button class="heart" type="button" data-fav="${house.id}" aria-pressed="${saved}" aria-label="Save home">${saved ? "♥" : "♡"}</button>
-        </div>
-        <div class="card-body">
-          <div class="price">${money(house.rent_price)}<span class="meta"> / month</span></div>
-          <div class="addr">${escapeHtml(house.title || house.address)}</div>
-          <div class="meta">${escapeHtml([house.neighborhood, house.city, house.zip_code].filter(Boolean).join(" · "))}</div>
-          <div class="meta">${house.beds ?? "–"} bd · ${house.baths ?? "–"} ba · ${house.sqft ? house.sqft + " sqft" : "Sqft n/a"}</div>
-          <div class="card-actions phone-reveal" data-phone-house="${house.id}"></div>
-        </div>
-      </article>`;
-    }).join("");
+    if (!list.length) {
+      const area = AREAS.find((item) => item.id === state.filters.area);
+      $("empty-title").textContent = state.houses.length
+        ? "No homes match those filters yet"
+        : "No live listings are published yet";
+      $("empty-copy").textContent = state.houses.length
+        ? (area
+          ? ("No published homes in " + area.name + " match these filters. Try another area or a wider search.")
+          : "Try a wider search, or check back after new listings are published.")
+        : "Reviewed rentals will appear here once they are published. Area photos are for browsing California neighborhoods, not available homes.";
+    }
+    grid.innerHTML = list.map(listingCard).join("");
     renderAllPhoneReveals();
     fillHouseSelect();
+    bindImages(grid);
+    syncAreaControls();
+    requestAnimationFrame(() => grid.classList.remove("is-filtering"));
   }
 
   function fillHouseSelect() {
@@ -178,12 +259,152 @@
     if (current) select.value = current;
   }
 
+  function areaStats() {
+    return AREAS.map((area) => {
+      const matched = state.houses.filter((house) => houseArea(house) === area.id);
+      const rents = matched.map((house) => house.rent_price).filter((value) => value != null).sort((a, b) => a - b);
+      const fromApi = (state.areas || []).find((item) => item.id === area.id) || {};
+      return {
+        ...area,
+        ...fromApi,
+        count: matched.length,
+        median_rent: rents.length ? rents[Math.floor(rents.length / 2)] : fromApi.median_rent,
+        image: fromApi.image || area.image || FALLBACK_PHOTO,
+        blurb: fromApi.blurb || area.blurb || area.name,
+      };
+    });
+  }
+
+  function syncAreaControls() {
+    const options = `<option value="">All California</option>` + AREAS.map((area) =>
+      `<option value="${area.id}">${escapeHtml(area.name)}</option>`
+    ).join("");
+    ["area", "darea"].forEach((id) => {
+      const node = $(id);
+      if (!node) return;
+      const current = state.filters.area;
+      node.innerHTML = options;
+      node.value = current;
+    });
+    const chips = AREAS.map((area) =>
+      `<button class="chip" type="button" data-area="${area.id}" aria-pressed="${state.filters.area === area.id}">${escapeHtml(area.name)}</button>`
+    ).join("");
+    $("hero-area-chips").innerHTML = `<button class="chip" type="button" data-area="" aria-pressed="${!state.filters.area}">All California</button>` + chips;
+    $("area-filters").innerHTML = `<button class="chip" type="button" data-area="" aria-pressed="${!state.filters.area}">All areas</button>` + chips;
+  }
+
+  function showcaseModeOn() {
+    return (state.settings.homepage_showcase_mode || "standard") === "rotate_top_viewed";
+  }
+
+  function featuredHouses() {
+    if (showcaseModeOn() && state.showcase.length) return state.showcase;
+    const featured = state.houses.filter((house) => house.featured).slice(0, 6);
+    return featured.length ? featured : state.houses.slice(0, 6);
+  }
+
+  function visibleFeatured() {
+    const list = featuredHouses();
+    if (!showcaseModeOn() || list.length <= 3) return list;
+    const start = state.showcaseIndex % list.length;
+    return [0, 1, 2].map((offset) => list[(start + offset) % list.length]);
+  }
+
+  function renderFeatured() {
+    const featuredList = visibleFeatured();
+    $("featured-empty").hidden = featuredHouses().length > 0;
+    $("featured-row").hidden = featuredList.length === 0;
+    $("featured-lead").textContent = showcaseModeOn() && featuredHouses().length
+      ? "Top viewed homes near you, rotating every 10 seconds."
+      : "Live rentals appear here after they are reviewed and published.";
+    $("featured-row").classList.toggle("is-rotating", showcaseModeOn());
+    $("featured-row").innerHTML = featuredList.map((house) => `
+      <button class="feature-card" type="button" data-id="${house.id}">
+        ${house.cover_url ? imgTag(house.cover_url, house.title) : `<div class="placeholder">Photos coming soon</div>`}
+        <div class="pad">
+          <h3>${escapeHtml(house.title || house.address)}</h3>
+          <p>${money(house.rent_price)} · ${escapeHtml(house.city)}</p>
+        </div>
+      </button>`).join("");
+    const dots = $("showcase-dots");
+    if (showcaseModeOn() && featuredHouses().length > 1) {
+      dots.hidden = false;
+      dots.innerHTML = featuredHouses().map((_, index) =>
+        `<span class="dot${index === state.showcaseIndex % featuredHouses().length ? " is-active" : ""}"></span>`
+      ).join("");
+    } else {
+      dots.hidden = true;
+      dots.innerHTML = "";
+    }
+    bindImages($("featured-row"));
+  }
+
+  function startShowcaseRotation() {
+    if (state.showcaseTimer) clearInterval(state.showcaseTimer);
+    if (!showcaseModeOn() || featuredHouses().length < 2 || reduceMotion) return;
+    state.showcaseTimer = setInterval(() => {
+      const row = $("featured-row");
+      row.classList.add("is-fading");
+      setTimeout(() => {
+        state.showcaseIndex = (state.showcaseIndex + 1) % featuredHouses().length;
+        renderFeatured();
+        row.classList.remove("is-fading");
+      }, 220);
+    }, 10000);
+  }
+
+  function renderShowcase() {
+    renderFeatured();
+
+    const stats = areaStats();
+    $("area-grid").innerHTML = stats.map((area) => `
+      <button class="area-card" type="button" data-area="${area.id}">
+        ${imgTag(area.image, area.name)}
+        <div class="pad">
+          <h3>${escapeHtml(area.name)}</h3>
+          <p>${escapeHtml(area.blurb || "")}</p>
+          <p>${area.count} home${area.count === 1 ? "" : "s"}</p>
+        </div>
+      </button>`).join("");
+
+    $("hood-grid").innerHTML = stats.map((area) => `
+      <button class="hood-card" type="button" data-area="${area.id}">
+        <div class="pad">
+          <h3>${escapeHtml(area.name)}</h3>
+          <p>${area.count} live listing${area.count === 1 ? "" : "s"}</p>
+          <p>${area.median_rent != null ? ("Median rent " + money(area.median_rent)) : "No published rent yet"}</p>
+        </div>
+      </button>`).join("");
+
+    const rents = state.houses.map((house) => house.rent_price).filter((value) => value != null).sort((a, b) => a - b);
+    const median = rents.length ? rents[Math.floor(rents.length / 2)] : null;
+    const pets = state.houses.filter((house) => house.pet_friendly).length;
+    const tours = state.houses.filter((house) => house.has_virtual_tour).length;
+    $("market-grid").innerHTML = `
+      <article class="market-card"><h3>Live homes</h3><strong>${state.houses.length}</strong><p>Published rentals currently on this site.</p></article>
+      <article class="market-card"><h3>Median rent</h3><strong>${median != null ? money(median) : "—"}</strong><p>${median != null ? "From the live homes currently shown." : "Appears after listings are published."}</p></article>
+      <article class="market-card"><h3>Pet-friendly</h3><strong>${pets}</strong><p>Live homes that welcome pets or will consider them.</p></article>
+      <article class="market-card"><h3>Tours available</h3><strong>${tours}</strong><p>Ask an agent to schedule a visit or walkthrough.</p></article>`;
+    bindImages(document);
+  }
+
   function readFiltersFromHero() {
     state.filters.q = $("q").value.trim();
+    state.filters.area = $("area").value;
     state.filters.min_rent = $("min_rent").value;
     state.filters.max_rent = $("max_rent").value;
     state.filters.beds = $("beds").value;
+    state.filters.baths = $("baths").value;
+    state.filters.property_type = $("property_type").value;
     state.filters.sort = $("sort").value;
+  }
+
+  function setArea(areaId) {
+    state.filters.area = areaId || "";
+    if ($("area")) $("area").value = state.filters.area;
+    renderListings();
+    renderShowcase();
+    document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   }
 
   function mapsLink(house) {
@@ -204,19 +425,31 @@
     return "";
   }
 
+  function openOverlay(node) {
+    node.hidden = false;
+    requestAnimationFrame(() => node.classList.add("is-open"));
+  }
+
+  function closeOverlay(node) {
+    node.classList.remove("is-open");
+    const finish = () => { node.hidden = true; };
+    if (reduceMotion) finish();
+    else setTimeout(finish, 240);
+  }
+
   function openDetail(house) {
     state.detail = house;
     state.photoIndex = 0;
     $("detail-title").textContent = house.title || house.address;
     renderDetail();
-    $("detail-modal").hidden = false;
+    openOverlay($("detail-modal"));
     trackHouseView(house.id);
   }
 
   function renderDetail() {
     const house = state.detail;
     if (!house) return;
-    const photos = house.photos && house.photos.length ? house.photos : (house.cover_url ? [{ url: house.cover_url }] : []);
+    const photos = house.photos && house.photos.length ? house.photos : (house.cover_url ? [{ url: house.cover_url }] : [{ url: FALLBACK_PHOTO }]);
     const current = photos[state.photoIndex];
     const embed = tourEmbed(house.virtual_tour_url);
     $("detail-content").innerHTML = `
@@ -246,6 +479,7 @@
         <p>${escapeHtml(house.description || "Contact the office for more details about this home.")}</p>
         <div class="amenities">${(house.amenities || []).map((item) => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div>
         ${embed}
+        ${house.has_virtual_tour && !house.virtual_tour_url ? `<p class="help">A tour is available for this home. Chat with an agent to schedule it.</p>` : ""}
         <div class="phone-panel">
           <strong>Reach Property Owner / Agent</strong>
           <div class="phone-reveal" data-phone-house="${house.id}" data-prominent="1"></div>
@@ -258,6 +492,7 @@
         </div>
       </div>`;
     renderAllPhoneReveals();
+    bindImages($("detail-content"));
   }
 
   function stepPhoto(delta) {
@@ -279,6 +514,13 @@
       if (state.detail) renderDetail();
       else renderListings();
     } catch (err) {
+      if (state.settings.phone) {
+        state.revealedPhones[key] = state.settings.phone;
+        renderAllPhoneReveals();
+        if (state.detail) renderDetail();
+        else renderListings();
+        return;
+      }
       alert(err.message);
     }
   }
@@ -369,7 +611,7 @@
   }
 
   function showAuth(tab) {
-    $("auth-modal").hidden = false;
+    openOverlay($("auth-modal"));
     $("login-form").hidden = tab !== "login";
     $("register-form").hidden = tab !== "register";
     $("verify-form").hidden = tab !== "verify";
@@ -426,18 +668,64 @@
     } catch (_err) { /* ignore */ }
   }
 
-  async function load() {
+  async function loadDesign() {
     try {
-      const [settings, houses] = await Promise.all([api("/api/settings"), api("/api/houses")]);
+      const res = await fetch("site-design.json");
+      if (!res.ok) return;
+      const design = await res.json();
+      state.design = design;
+      if (design.hero_image && $("hero-image")) $("hero-image").src = design.hero_image;
+      if (design.empty_image && $("empty-image")) $("empty-image").src = design.empty_image;
+      (design.areas || []).forEach((area) => {
+        const current = AREAS.find((item) => item.id === area.id);
+        if (current) {
+          current.image = area.image;
+          current.blurb = area.blurb;
+          current.name = area.name || current.name;
+        }
+      });
+    } catch (_err) { /* design photos are decorative */ }
+  }
+
+  function applyCatalog(houses, areas) {
+    state.houses = houses || [];
+    state.areas = areas || [];
+    renderShowcase();
+    renderListings();
+  }
+
+  async function load() {
+    renderSkeletons();
+    syncAreaControls();
+    await loadDesign();
+    try {
+      const [settings, houses, areas] = await Promise.all([
+        api("/api/settings"),
+        api("/api/houses"),
+        api("/api/areas").catch(() => ({ areas: [] })),
+      ]);
       applySettings(settings.settings);
-      state.houses = houses.houses || [];
+      const apiHouses = houses.houses || [];
+      state.apiHouseIds = new Set(apiHouses.map((house) => house.id));
       $("status").hidden = true;
-      renderListings();
-    } catch (err) {
+      if (showcaseModeOn()) {
+        try {
+          const showcase = await api("/api/houses/showcase");
+          state.showcase = showcase.houses || [];
+        } catch (_err) {
+          state.showcase = [...apiHouses].sort((a, b) => (b.view_count || 0) - (a.view_count || 0)).slice(0, 6);
+        }
+      } else {
+        state.showcase = [];
+      }
+      applyCatalog(apiHouses, areas.areas || []);
+      startShowcaseRotation();
+    } catch (_err) {
       $("status").hidden = false;
-      $("status").textContent = "Listings could not be loaded. Check that the Openporch Homes API is running.";
-      $("result-count").textContent = "Unavailable";
+      $("status").textContent = "Live listings could not be loaded. Check that the Openporch Homes API is running.";
+      applyCatalog([], []);
     }
+
     if (state.renterToken) {
       try {
         const me = await api("/api/renter/me");
@@ -449,12 +737,14 @@
       renderAuthChrome();
     }
     trackVisit();
+    bindImages(document);
   }
 
   function openChat(house) {
-    state.chatHouseId = house ? house.id : "";
+    state.chatHouseId = house && state.apiHouseIds.has(house.id) ? house.id : "";
     $("chat-house-label").textContent = house ? ("Asking about " + (house.title || house.address)) : "Ask about any available home.";
     $("chat-panel").hidden = false;
+    requestAnimationFrame(() => $("chat-panel").classList.add("is-open"));
     prefillRenterForms();
     pollChat();
     if (state.chatTimer) clearInterval(state.chatTimer);
@@ -462,7 +752,10 @@
   }
 
   function closeChat() {
-    $("chat-panel").hidden = true;
+    $("chat-panel").classList.remove("is-open");
+    const finish = () => { $("chat-panel").hidden = true; };
+    if (reduceMotion) finish();
+    else setTimeout(finish, 220);
     if (state.chatTimer) clearInterval(state.chatTimer);
   }
 
@@ -513,6 +806,22 @@
     }
   }
 
+  function observeReveals() {
+    if (reduceMotion || !("IntersectionObserver" in window)) {
+      document.querySelectorAll(".reveal").forEach((node) => node.classList.add("is-visible"));
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.16 });
+    document.querySelectorAll(".reveal").forEach((node) => observer.observe(node));
+  }
+
   document.addEventListener("click", (event) => {
     const fav = event.target.closest("[data-fav]");
     if (fav) {
@@ -522,6 +831,8 @@
       else state.favorites.add(id);
       saveFavorites();
       renderListings();
+      const next = document.querySelector(`[data-fav="${CSS.escape(id)}"]`);
+      if (next) next.classList.add("is-pop");
       return;
     }
     const phoneBtn = event.target.closest("[data-phone-view]");
@@ -540,6 +851,18 @@
       event.stopPropagation();
       return;
     }
+    const areaBtn = event.target.closest("[data-area]");
+    if (areaBtn) {
+      setArea(areaBtn.getAttribute("data-area"));
+      return;
+    }
+    const feature = event.target.closest(".feature-card");
+    if (feature) {
+      const house = state.houses.find((item) => item.id === feature.getAttribute("data-id"))
+        || state.showcase.find((item) => item.id === feature.getAttribute("data-id"));
+      if (house) openDetail(house);
+      return;
+    }
     const card = event.target.closest(".card");
     if (card) {
       const house = state.houses.find((item) => item.id === card.getAttribute("data-id"));
@@ -554,17 +877,17 @@
     }
     if (event.target.id === "gallery-image") {
       $("lightbox-img").src = event.target.src;
-      $("lightbox").hidden = false;
+      openOverlay($("lightbox"));
     }
     if (event.target.id === "detail-apply" && state.detail) {
       $("apply-house").value = state.detail.id;
-      $("detail-modal").hidden = true;
+      closeOverlay($("detail-modal"));
       prefillRenterForms();
-      document.getElementById("apply").scrollIntoView({ behavior: "smooth" });
+      openOverlay($("apply-modal"));
     }
     if (event.target.id === "detail-chat" && state.detail) {
       const house = state.detail;
-      $("detail-modal").hidden = true;
+      closeOverlay($("detail-modal"));
       openChat(house);
     }
     const chip = event.target.closest("[data-filter]");
@@ -580,17 +903,29 @@
     event.preventDefault();
     readFiltersFromHero();
     renderListings();
+    document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   });
-  ["q", "min_rent", "max_rent", "beds", "sort"].forEach((id) => {
+  ["q", "area", "min_rent", "max_rent", "beds", "baths", "property_type", "sort"].forEach((id) => {
     $(id).addEventListener("input", () => { readFiltersFromHero(); renderListings(); });
     $(id).addEventListener("change", () => { readFiltersFromHero(); renderListings(); });
   });
 
-  $("filter-open").addEventListener("click", () => { $("filter-drawer").hidden = false; });
-  $("filter-close").addEventListener("click", () => { $("filter-drawer").hidden = true; });
+  $("filter-open").addEventListener("click", () => {
+    $("dq").value = state.filters.q;
+    $("darea").value = state.filters.area;
+    $("dmin").value = state.filters.min_rent;
+    $("dmax").value = state.filters.max_rent;
+    $("dbeds").value = state.filters.beds;
+    $("dbaths").value = state.filters.baths;
+    $("dtype").value = state.filters.property_type;
+    $("dsort").value = state.filters.sort;
+    openOverlay($("filter-drawer"));
+  });
+  $("filter-close").addEventListener("click", () => closeOverlay($("filter-drawer")));
   $("drawer-form").addEventListener("submit", (event) => {
     event.preventDefault();
     state.filters.q = $("dq").value.trim();
+    state.filters.area = $("darea").value;
     state.filters.min_rent = $("dmin").value;
     state.filters.max_rent = $("dmax").value;
     state.filters.beds = $("dbeds").value;
@@ -598,15 +933,22 @@
     state.filters.property_type = $("dtype").value;
     state.filters.sort = $("dsort").value;
     $("q").value = state.filters.q;
-    $("filter-drawer").hidden = true;
+    $("area").value = state.filters.area;
+    $("min_rent").value = state.filters.min_rent;
+    $("max_rent").value = state.filters.max_rent;
+    $("beds").value = state.filters.beds;
+    $("baths").value = state.filters.baths;
+    $("property_type").value = state.filters.property_type;
+    $("sort").value = state.filters.sort;
+    closeOverlay($("filter-drawer"));
     renderListings();
   });
 
-  $("detail-close").addEventListener("click", () => { $("detail-modal").hidden = true; });
-  $("detail-modal").addEventListener("click", (event) => { if (event.target.id === "detail-modal") $("detail-modal").hidden = true; });
-  $("lightbox").addEventListener("click", () => { $("lightbox").hidden = true; });
-  $("auth-close").addEventListener("click", () => { $("auth-modal").hidden = true; });
-  $("auth-modal").addEventListener("click", (event) => { if (event.target.id === "auth-modal") $("auth-modal").hidden = true; });
+  $("detail-close").addEventListener("click", () => closeOverlay($("detail-modal")));
+  $("detail-modal").addEventListener("click", (event) => { if (event.target.id === "detail-modal") closeOverlay($("detail-modal")); });
+  $("lightbox").addEventListener("click", () => closeOverlay($("lightbox")));
+  $("auth-close").addEventListener("click", () => closeOverlay($("auth-modal")));
+  $("auth-modal").addEventListener("click", (event) => { if (event.target.id === "auth-modal") closeOverlay($("auth-modal")); });
   $("nav-auth").addEventListener("click", () => showAuth("login"));
   $("auth-tab-login").addEventListener("click", () => showAuth("login"));
   $("auth-tab-register").addEventListener("click", () => showAuth("register"));
@@ -619,7 +961,7 @@
     try {
       const data = await api("/api/renter/login", { method: "POST", body: JSON.stringify(Object.fromEntries(form.entries())) });
       setRenter(data.user, data.token);
-      $("auth-modal").hidden = true;
+      closeOverlay($("auth-modal"));
       trackVisit();
     } catch (err) {
       if (err.data && err.data.needs_verification) {
@@ -685,7 +1027,7 @@
         return;
       }
       setRenter(data.user, data.token);
-      $("auth-modal").hidden = true;
+      closeOverlay($("auth-modal"));
       trackVisit();
     } catch (err) {
       $("register-error").hidden = false;
@@ -703,7 +1045,7 @@
         body: JSON.stringify({ email: state.pendingVerifyEmail, code: otpValue() }),
       });
       setRenter(data.user, data.token);
-      $("auth-modal").hidden = true;
+      closeOverlay($("auth-modal"));
       trackVisit();
     } catch (err) {
       $("verify-error").hidden = false;
@@ -737,6 +1079,22 @@
     }
   });
 
+  function openApply(houseId) {
+    if (houseId) $("apply-house").value = houseId;
+    prefillRenterForms();
+    openOverlay($("apply-modal"));
+  }
+  $("apply-open").addEventListener("click", () => openApply());
+  $("apply-close").addEventListener("click", () => closeOverlay($("apply-modal")));
+  $("apply-modal").addEventListener("click", (event) => { if (event.target.id === "apply-modal") closeOverlay($("apply-modal")); });
+  document.querySelectorAll('a[href="#apply"]').forEach((link) => {
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      document.getElementById("apply").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+      openApply();
+    });
+  });
+
   $("apply-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     $("apply-error").hidden = true;
@@ -764,10 +1122,11 @@
     state.filters.saved = true;
     document.querySelector('[data-filter="saved"]').setAttribute("aria-pressed", "true");
     renderListings();
-    document.getElementById("listings").scrollIntoView({ behavior: "smooth" });
+    document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   });
   $("nav-chat").addEventListener("click", () => openChat(null));
   $("contact-chat").addEventListener("click", () => openChat(null));
+  $("empty-chat").addEventListener("click", () => openChat(null));
   $("chat-launch").addEventListener("click", () => openChat(state.detail));
   $("chat-close").addEventListener("click", closeChat);
   $("chat-form").addEventListener("submit", sendChat);
@@ -786,5 +1145,6 @@
   saveFavorites();
   renderAuthChrome();
   renderAllPhoneReveals();
+  observeReveals();
   load();
 })();

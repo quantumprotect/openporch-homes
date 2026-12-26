@@ -479,6 +479,178 @@ class PacificCrestTests(unittest.TestCase):
         missing = self.client.get(f"/api/chat/threads/{chat_token}/messages")
         self.assertEqual(missing.status_code, 404)
 
+    def test_areas_endpoint_uses_live_inventory_only(self):
+        empty = self.client.get("/api/houses").get_json()
+        self.assertEqual(empty["count"], 0)
+        areas = self.client.get("/api/areas").get_json()["areas"]
+        self.assertEqual(len(areas), 8)
+        self.assertTrue(all(area["count"] == 0 for area in areas))
+        self.assertTrue(all(area.get("image") for area in areas))
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Palm Springs patio home",
+                "address": "10 Canyon Rd",
+                "city": "Palm Springs",
+                "zip_code": "92262",
+                "rent_price": 3200,
+                "beds": 2,
+                "baths": 2,
+                "status": "delisted",
+            },
+        )
+        house_id = created.get_json()["house"]["id"]
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+        filtered = self.client.get("/api/houses?area=palm-springs").get_json()
+        self.assertEqual(filtered["count"], 1)
+        self.assertEqual(filtered["houses"][0]["area"], "palm-springs")
+        palm = next(area for area in self.client.get("/api/areas").get_json()["areas"] if area["id"] == "palm-springs")
+        self.assertEqual(palm["count"], 1)
+
+    def _pending_house(self, token, **fields):
+        payload = {
+            "title": fields.get("title") or "Pending house",
+            "address": fields.get("address") or "1 Review St",
+            "city": fields.get("city") or "Oakland",
+            "status": "pending",
+        }
+        created = self.client.post("/api/admin/houses", headers=self.auth(token), json=payload)
+        self.assertEqual(created.status_code, 201)
+        return created.get_json()["house"]["id"]
+
+    def test_bulk_review_and_bulk_list(self):
+        token = self.login()
+        pending_ids = [
+            self._pending_house(token, title="One", address="1 A St", city="Oakland"),
+            self._pending_house(token, title="Two", address="2 B St", city="Berkeley"),
+            self._pending_house(token, title="Three", address="3 C St", city="San Jose"),
+        ]
+        bulk = self.client.post(
+            "/api/admin/houses/bulk-approve",
+            headers=self.auth(token),
+            json={"ids": pending_ids[:2], "publish": False},
+        )
+        self.assertEqual(bulk.status_code, 200)
+        self.assertEqual(bulk.get_json()["count"], 2)
+        pending = self.client.get("/api/admin/houses?status=pending", headers=self.auth(token)).get_json()
+        self.assertEqual(pending["count"], 1)
+        listed = self.client.post(
+            "/api/admin/houses/bulk-status",
+            headers=self.auth(token),
+            json={"ids": pending_ids[:2], "status": "public"},
+        )
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.get_json()["count"], 2)
+        public = self.client.get("/api/houses").get_json()
+        self.assertEqual(public["count"], 2)
+
+    def test_house_view_count_increments(self):
+        house_id = self._publish_house()
+        first = self.client.post("/api/track/house-view", json={"house_id": house_id})
+        second = self.client.post("/api/track/house-view", json={"house_id": house_id})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.get_json()["view_count"], 2)
+        token = self.login()
+        admin = self.client.get("/api/admin/houses/" + house_id, headers=self.auth(token)).get_json()["house"]
+        self.assertEqual(admin["view_count"], 2)
+        public = self.client.get("/api/houses/" + house_id).get_json()["house"]
+        self.assertEqual(public["view_count"], 2)
+
+    def test_showcase_falls_back_to_top_viewed_for_private_ip(self):
+        token = self.login()
+        low = self._publish_house(title="Low views", address="1 Low St", city="Fresno")
+        high = self._publish_house(title="High views", address="2 High St", city="Sacramento")
+        self.client.post("/api/track/house-view", json={"house_id": high})
+        self.client.post("/api/track/house-view", json={"house_id": high})
+        self.client.post("/api/track/house-view", json={"house_id": low})
+        showcase = self.client.get("/api/houses/showcase").get_json()
+        self.assertEqual(showcase["houses"][0]["id"], high)
+        self.assertFalse(showcase["location"]["ok"])
+        geo = self.client.get("/api/geo").get_json()["location"]
+        self.assertFalse(geo["ok"])
+        self.assertEqual(geo["reason"], "private_or_unknown")
+
+    def test_showcase_prioritizes_visitor_location_then_views(self):
+        near_low = self._publish_house(title="LA quiet", address="1 Main", city="Los Angeles")
+        near_high = self._publish_house(title="LA popular", address="2 Main", city="Los Angeles")
+        far_high = self._publish_house(title="SD popular", address="3 Main", city="San Diego")
+        for _ in range(4):
+            self.client.post("/api/track/house-view", json={"house_id": far_high})
+        self.client.post("/api/track/house-view", json={"house_id": near_high})
+
+        def fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else ""
+            if "ip-api.com" in url:
+                return FakeResponse(
+                    {
+                        "status": "success",
+                        "countryCode": "US",
+                        "region": "CA",
+                        "regionName": "California",
+                        "city": "Los Angeles",
+                    }
+                )
+            raise OSError("unexpected")
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            showcase = self.client.get(
+                "/api/houses/showcase",
+                headers={"CF-Connecting-IP": "8.8.8.8"},
+            ).get_json()
+        ids = [house["id"] for house in showcase["houses"]]
+        self.assertEqual(ids[0], near_high)
+        self.assertEqual(ids[1], near_low)
+        self.assertIn(far_high, ids)
+        self.assertTrue(showcase["location"]["ok"])
+        self.assertEqual(showcase["location"]["city"], "Los Angeles")
+
+    def test_ai_prompt_and_multi_house_import(self):
+        token = self.login()
+        single = self.client.post(
+            "/api/admin/ai-prompt",
+            headers=self.auth(token),
+            json={"address": "100 Main St, Sacramento, CA"},
+        )
+        self.assertEqual(single.status_code, 200)
+        self.assertEqual(single.get_json()["mode"], "single")
+        self.assertIn("100 Main St, Sacramento, CA", single.get_json()["prompt"])
+        multi = self.client.post(
+            "/api/admin/ai-prompt",
+            headers=self.auth(token),
+            json={"addresses": ["10 First St, Oakland, CA", "20 Second St, Berkeley, CA"]},
+        )
+        self.assertEqual(multi.get_json()["mode"], "multiple")
+        self.assertIn("JSON array", multi.get_json()["prompt"])
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={
+                "text": json.dumps(
+                    [
+                        {"title": "Imported A", "address": "10 First St", "city": "Oakland", "rent_price": 2800},
+                        {"title": "Imported B", "address": "20 Second St", "city": "Berkeley", "rent_price": 3100},
+                    ]
+                )
+            },
+        )
+        self.assertEqual(imported.status_code, 201)
+        self.assertEqual(imported.get_json()["count"], 2)
+        pending = self.client.get("/api/admin/houses?status=pending", headers=self.auth(token)).get_json()
+        titles = {house["title"] for house in pending["houses"]}
+        self.assertTrue({"Imported A", "Imported B"} <= titles)
+        one = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"title": "Imported C", "address": "30 Third St", "city": "San Jose"},
+        )
+        self.assertEqual(one.get_json()["count"], 1)
+
     def test_json_and_image_helpers(self):
         parsed = parse_json_payload("```json\n{\"city\": \"Napa\"}\n```")
         self.assertEqual(parsed["city"], "Napa")

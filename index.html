@@ -24,6 +24,7 @@
       </a>
       <button class="btn btn-secondary nav-toggle" type="button" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>
       <nav class="nav" id="site-nav">
+        <a href="#areas">Areas</a>
         <a href="#listings">Listings</a>
         <a href="#apply">Apply</a>
         <a href="#contact">Contact</a>
@@ -39,38 +40,91 @@
   </header>
 
   <main id="top">
-    <section class="hero wrap">
-      <h1 data-setting="hero_headline">Find a California rental that feels like home.</h1>
-      <p data-setting="hero_subcopy">Browse available homes, save favorites, apply online, and chat with an agent.</p>
-      <form class="search-panel" id="search-form">
-        <label>Search
-          <input id="q" name="q" type="search" placeholder="City, neighborhood, address, or ZIP" autocomplete="off">
-        </label>
-        <label>Min rent
-          <input id="min_rent" name="min_rent" type="number" min="0" placeholder="Any">
-        </label>
-        <label>Max rent
-          <input id="max_rent" name="max_rent" type="number" min="0" placeholder="Any">
-        </label>
-        <label>Beds
-          <select id="beds" name="beds">
-            <option value="">Any</option>
-            <option value="1">1+</option>
-            <option value="2">2+</option>
-            <option value="3">3+</option>
-            <option value="4">4+</option>
-          </select>
-        </label>
-        <label>Sort
-          <select id="sort" name="sort">
-            <option value="newest">Newest</option>
-            <option value="rent_asc">Rent: low to high</option>
-            <option value="rent_desc">Rent: high to low</option>
-            <option value="beds">Most beds</option>
-          </select>
-        </label>
-        <button class="btn btn-primary" type="submit">Search</button>
-      </form>
+    <section class="hero">
+      <div class="hero-media">
+        <img id="hero-image" src="https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1800&q=80" alt="Sunlit California house with a wide front porch" width="1800" height="1100">
+      </div>
+      <div class="wrap hero-inner">
+        <h1 data-setting="hero_headline">Find a California rental that feels like home.</h1>
+        <p data-setting="hero_subcopy">Browse available homes, save favorites, apply online, and chat with an agent.</p>
+        <form class="search-panel" id="search-form">
+          <label>Search
+            <input id="q" name="q" type="search" placeholder="City, neighborhood, address, or ZIP" autocomplete="off">
+          </label>
+          <label>Area
+            <select id="area" name="area">
+              <option value="">All California</option>
+            </select>
+          </label>
+          <label>Min rent
+            <input id="min_rent" name="min_rent" type="number" min="0" placeholder="Any">
+          </label>
+          <label>Max rent
+            <input id="max_rent" name="max_rent" type="number" min="0" placeholder="Any">
+          </label>
+          <label>Beds
+            <select id="beds" name="beds">
+              <option value="">Any</option>
+              <option value="1">1+</option>
+              <option value="2">2+</option>
+              <option value="3">3+</option>
+              <option value="4">4+</option>
+            </select>
+          </label>
+          <label>Baths
+            <select id="baths" name="baths">
+              <option value="">Any</option>
+              <option value="1">1+</option>
+              <option value="2">2+</option>
+              <option value="3">3+</option>
+            </select>
+          </label>
+          <label>Home type
+            <select id="property_type" name="property_type">
+              <option value="">Any</option>
+              <option>Apartment</option>
+              <option>House</option>
+              <option>Condo</option>
+              <option>Townhome</option>
+              <option>Studio</option>
+            </select>
+          </label>
+          <label>Sort
+            <select id="sort" name="sort">
+              <option value="newest">Newest</option>
+              <option value="rent_asc">Rent: low to high</option>
+              <option value="rent_desc">Rent: high to low</option>
+              <option value="beds">Most beds</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" type="submit">Search homes</button>
+        </form>
+        <div class="hero-areas" id="hero-area-chips" aria-label="California area filters"></div>
+      </div>
+    </section>
+
+    <section class="section wrap reveal" id="featured">
+      <div class="section-head">
+        <h2>Featured homes</h2>
+        <p class="lead" id="featured-lead">Live rentals appear here after they are reviewed and published.</p>
+        <div class="showcase-dots" id="showcase-dots" hidden></div>
+      </div>
+      <div class="featured-row" id="featured-row"></div>
+      <div class="empty empty-visual" id="featured-empty" hidden>
+        <img src="https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1400&q=80" alt="Sunlit living room in a California home">
+        <div>
+          <strong>No featured homes yet</strong>
+          <p>When a reviewed listing is published, it will show up here with photos, rent, and neighborhood details.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section wrap reveal" id="areas">
+      <div class="section-head">
+        <h2>Explore California areas</h2>
+        <p class="lead">Choose a region to filter live listings. Area photos set the neighborhood mood; they are not rental inventory.</p>
+      </div>
+      <div class="area-grid" id="area-grid"></div>
     </section>
 
     <section class="wrap" id="listings">
@@ -81,18 +135,121 @@
         </div>
         <button class="btn btn-secondary filter-open" type="button" id="filter-open">Filters</button>
       </div>
+      <div class="chips" id="area-filters" aria-label="Filter by California area"></div>
       <div class="chips" id="quick-filters">
         <button class="chip" type="button" data-filter="pet" aria-pressed="false">Pet-friendly</button>
-        <button class="chip" type="button" data-filter="tour" aria-pressed="false">Virtual tour</button>
+        <button class="chip" type="button" data-filter="tour" aria-pressed="false">Tour available</button>
         <button class="chip" type="button" data-filter="saved" aria-pressed="false">Saved homes</button>
       </div>
       <div id="status" class="status-banner" hidden></div>
       <div class="grid" id="listing-grid"></div>
-      <div class="empty" id="empty-state" hidden>No homes match those filters yet. Try a wider search, or check back after new listings are published.</div>
+      <div class="empty empty-visual" id="empty-state" hidden>
+        <img id="empty-image" src="https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1400&q=80" alt="Warm interior of a California home">
+        <div>
+          <strong id="empty-title">No homes match those filters yet</strong>
+          <p id="empty-copy">Try a wider search, choose another California area, or check back after new listings are published.</p>
+          <button class="btn btn-secondary" type="button" id="empty-chat">Chat with an Agent</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section wrap reveal" id="neighborhoods">
+      <div class="section-head">
+        <h2>California neighborhoods</h2>
+        <p class="lead">See how many live homes are listed in each area. Median rent appears only when published listings exist.</p>
+      </div>
+      <div class="hood-grid" id="hood-grid"></div>
+    </section>
+
+    <section class="section wrap reveal" id="how-it-works">
+      <div class="section-head">
+        <h2>Rent with confidence</h2>
+        <p class="lead">Search, save, apply, and talk with an agent without leaving the site.</p>
+      </div>
+      <div class="steps" id="how-steps">
+        <article class="step">
+          <img src="https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80" alt="California house exterior">
+          <div class="pad">
+            <span class="step-num">1</span>
+            <h3>Search California</h3>
+            <p>Filter by area, rent, beds, baths, and home type until the list feels right.</p>
+          </div>
+        </article>
+        <article class="step">
+          <img src="https://images.unsplash.com/photo-1600210491892-03d54c0aaf87?auto=format&fit=crop&w=1200&q=80" alt="Bright home interior">
+          <div class="pad">
+            <span class="step-num">2</span>
+            <h3>Save and compare</h3>
+            <p>Heart the homes you like. Saved listings stay on this device so you can come back later.</p>
+          </div>
+        </article>
+        <article class="step">
+          <img src="https://images.unsplash.com/photo-1484154218962-a197022b5858?auto=format&fit=crop&w=1200&q=80" alt="Kitchen in a rental home">
+          <div class="pad">
+            <span class="step-num">3</span>
+            <h3>Apply or chat</h3>
+            <p>Send a rental application or message an agent. We never ask for a Social Security number on this site.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap reveal" id="why">
+      <div class="section-head">
+        <h2>Why Openporch</h2>
+        <p class="lead">A calmer way to look for a California rental, with real listings only after review.</p>
+      </div>
+      <div class="why-grid" id="why-grid">
+        <article class="why-card">
+          <img src="https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80" alt="Home interior with natural light">
+          <div class="pad">
+            <h3>Reviewed before they appear</h3>
+            <p>Every public home is checked in the admin dashboard before renters can see it.</p>
+          </div>
+        </article>
+        <article class="why-card">
+          <img src="https://images.unsplash.com/photo-1493809842364-78817add7ffb?auto=format&fit=crop&w=1200&q=80" alt="Comfortable living space">
+          <div class="pad">
+            <h3>Warm, simple browsing</h3>
+            <p>Search, save favorites, apply, and chat without a crowded marketplace layout.</p>
+          </div>
+        </article>
+        <article class="why-card">
+          <img src="https://images.unsplash.com/photo-1501594907352-04cda38ebc29?auto=format&fit=crop&w=1200&q=80" alt="California coastline and neighborhood view">
+          <div class="pad">
+            <h3>California neighborhoods</h3>
+            <p>Explore Los Angeles, the Bay Area, San Diego, and more, then filter live listings by area.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap reveal" id="market">
+      <div class="section-head">
+        <h2>California market notes</h2>
+        <p class="lead">A simple snapshot of the live homes currently published on this site.</p>
+      </div>
+      <div class="market-grid" id="market-grid"></div>
     </section>
 
     <section class="section wrap" id="apply">
-      <h2>Rental application</h2>
+      <div class="apply-cta">
+        <img src="https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80" alt="Warm living room ready for a new renter">
+        <div>
+          <h2>Ready to apply?</h2>
+          <p class="lead">Fill application form to start applying. We never ask for a Social Security number, government ID, or payment details.</p>
+          <button class="btn btn-primary" type="button" id="apply-open">Fill application form to start applying</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="modal" id="apply-modal" hidden>
+      <div class="modal-card apply-card" role="dialog" aria-modal="true" aria-labelledby="apply-title">
+        <div class="modal-head">
+          <strong id="apply-title">Rental application</strong>
+          <button class="icon-btn" type="button" id="apply-close" aria-label="Close application form">✕</button>
+        </div>
+        <div class="apply-body">
       <p class="lead">Tell us about the home you want and how to reach you. We never ask for a Social Security number, government ID, or payment details on this form.</p>
       <form class="form-card" id="apply-form">
         <div class="form-grid">
@@ -124,7 +281,9 @@
         <div class="confirm" id="apply-confirm" hidden></div>
         <p class="help" id="apply-error" hidden></p>
       </form>
-    </section>
+        </div>
+      </div>
+    </div>
 
     <section class="section wrap" id="contact">
       <h2>Contact</h2>
@@ -148,15 +307,23 @@
   </main>
 
   <footer class="site-footer">
-    <div class="wrap footer-inner">
+    <div class="wrap footer-grid">
       <div>
         <strong data-setting="brand_name">Openporch Homes</strong>
         <div data-setting="tagline">California rentals, listed with care.</div>
+        <p class="footer-note">Neighborhood photos set the mood of the site. Available rentals come only from published listings.</p>
       </div>
       <div>
+        <strong>Explore</strong>
+        <a href="#areas">California areas</a>
+        <a href="#listings">Available homes</a>
+        <a href="#apply">Rental application</a>
+        <a href="#contact">Contact</a>
+      </div>
+      <div>
+        <strong>Office</strong>
         <div data-setting="office_address">Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)</div>
         <div class="phone-reveal" data-phone-house=""></div>
-        <div><a href="admin.html">Admin</a></div>
       </div>
     </div>
   </footer>
@@ -169,6 +336,9 @@
       </div>
       <form class="drawer-body" id="drawer-form">
         <label class="field"><span>Search</span><input id="dq" type="search"></label>
+        <label class="field"><span>Area</span>
+          <select id="darea"><option value="">All California</option></select>
+        </label>
         <label class="field"><span>Min rent</span><input id="dmin" type="number" min="0"></label>
         <label class="field"><span>Max rent</span><input id="dmax" type="number" min="0"></label>
         <label class="field"><span>Beds</span>

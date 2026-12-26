@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="openporch-logo-title">
   <title id="openporch-logo-title">Openporch Homes</title>
-  <rect width="64" height="64" rx="14" fill="#F4F7FB"/>
-  <path d="M11 30.5 32 14.5 53 30.5" fill="none" stroke="#101828" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M17 29.2V50.5h30V29.2" fill="none" stroke="#101828" stroke-width="2.4" stroke-linejoin="round"/>
-  <path d="M14 36.2h36" fill="none" stroke="#1D5BD6" stroke-width="2.3" stroke-linecap="round"/>
-  <path d="M20.2 36.2V50.5M43.8 36.2V50.5" fill="none" stroke="#1D5BD6" stroke-width="2.3" stroke-linecap="round"/>
-  <path d="M27.4 50.5V41.2c0-2.5 2-4.4 4.6-4.4s4.6 1.9 4.6 4.4v9.3" fill="none" stroke="#101828" stroke-width="2.2" stroke-linejoin="round"/>
-  <path d="M14 50.5h36" fill="none" stroke="#101828" stroke-width="2.4" stroke-linecap="round"/>
+  <rect width="64" height="64" rx="16" fill="#F3E6D4"/>
+  <path d="M11 30.5 32 14.5 53 30.5" fill="none" stroke="#3B2A22" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M17 29.2V50.5h30V29.2" fill="none" stroke="#3B2A22" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M14 36.2h36" fill="none" stroke="#9E3F2C" stroke-width="2.3" stroke-linecap="round"/>
+  <path d="M20.2 36.2V50.5M43.8 36.2V50.5" fill="none" stroke="#2F6F6A" stroke-width="2.3" stroke-linecap="round"/>
+  <path d="M27.4 50.5V41.2c0-2.5 2-4.4 4.6-4.4s4.6 1.9 4.6 4.4v9.3" fill="none" stroke="#3B2A22" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M14 50.5h36" fill="none" stroke="#3B2A22" stroke-width="2.4" stroke-linecap="round"/>
 </svg>
