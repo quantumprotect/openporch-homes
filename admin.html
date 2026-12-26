@@ -38,6 +38,7 @@
       <button class="tab" type="button" data-tab="pending">Pending Review <span class="badge" id="badge-pending" hidden>0</span></button>
       <button class="tab" type="button" data-tab="houses">Houses List</button>
       <button class="tab" type="button" data-tab="applications">Applications <span class="badge" id="badge-apps" hidden>0</span></button>
+      <button class="tab" type="button" data-tab="form-builder">Application Form Builder</button>
       <button class="tab" type="button" data-tab="renters">Renters</button>
       <button class="tab" type="button" data-tab="chat">Agent Chat <span class="badge" id="badge-chat" hidden>0</span></button>
       <button class="tab" type="button" data-tab="settings">Site & Contact Settings</button>
@@ -152,6 +153,7 @@
 
       <section class="panel" id="panel-applications" hidden>
         <h2>Applications</h2>
+        <p class="lead">Review saved rental applications, download a PDF, or export a compressed folder of selected or all submissions.</p>
         <div class="toolbar">
           <select id="app-status-filter">
             <option value="">All statuses</option>
@@ -160,8 +162,45 @@
             <option value="approved">Approved</option>
             <option value="declined">Declined</option>
           </select>
+          <label class="choice"><input type="checkbox" id="apps-select-all"> Select All</label>
+          <button class="btn btn-secondary" type="button" id="apps-download-selected">Download Selected (.zip)</button>
+          <button class="btn btn-primary" type="button" id="apps-download-all">Download All (.zip)</button>
         </div>
         <div class="app-list" id="app-list"></div>
+      </section>
+
+      <section class="panel" id="panel-form-builder" hidden>
+        <h2>Application Form Builder</h2>
+        <p class="lead">Design the public rental application like a form website. Add questions, edit options, drag to reorder, then save. Applicants see the saved form immediately.</p>
+        <div class="builder-toolbar card">
+          <label class="field"><span>Form title</span><input id="builder-title" maxlength="240"></label>
+          <label class="field"><span>Intro text</span><textarea id="builder-intro" maxlength="500"></textarea></label>
+          <div class="builder-add">
+            <span class="muted">Add a field</span>
+            <div class="row" id="builder-add-types"></div>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" type="button" id="builder-save">Save form</button>
+            <button class="btn btn-secondary" type="button" id="builder-reset">Reset to Default Template</button>
+            <p class="ok" id="builder-status" hidden>Form saved. The public application now uses this layout.</p>
+            <p class="err" id="builder-error" hidden></p>
+          </div>
+        </div>
+        <div class="builder-layout">
+          <div class="card">
+            <h3>Fields</h3>
+            <p class="muted">Drag a field, or use Move Up and Move Down.</p>
+            <div class="builder-fields" id="builder-fields"></div>
+          </div>
+          <div class="card" id="builder-editor-card">
+            <h3>Edit field</h3>
+            <div id="builder-editor"><p class="muted">Select a field to edit its label, help text, required setting, and options.</p></div>
+          </div>
+          <div class="card">
+            <h3>Live preview</h3>
+            <div class="builder-preview" id="builder-preview"></div>
+          </div>
+        </div>
       </section>
 
       <section class="panel" id="panel-renters" hidden>
@@ -310,6 +349,16 @@
         <button class="btn btn-secondary" type="button" id="share-open">Open</button>
       </div>
       <p class="ok" id="share-status" hidden>Link copied.</p>
+    </div>
+  </div>
+
+  <div class="modal-admin" id="app-detail-modal" hidden>
+    <div class="card app-detail-card">
+      <div class="row" style="justify-content:space-between">
+        <strong id="app-detail-title">Application</strong>
+        <button class="btn btn-secondary" type="button" id="app-detail-close">Close</button>
+      </div>
+      <div id="app-detail-body"></div>
     </div>
   </div>
 

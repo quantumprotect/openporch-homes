@@ -1,6 +1,6 @@
 # Openporch Homes API
 
-Flask + SQLite backend for the Openporch Homes GitHub Pages frontend. Uses Flask, flask-cors, and the Python standard library only.
+Flask + SQLite backend for the Openporch Homes GitHub Pages frontend. Uses Flask, flask-cors, reportlab for application PDFs, and the Python standard library.
 
 ## Local run
 
@@ -38,6 +38,8 @@ export CORS_ORIGINS='https://quantumprotect.github.io,http://localhost:8000'
 gunicorn -w 2 -b 127.0.0.1:5010 --timeout 120 wsgi:application
 ```
 
+Application PDF downloads need **reportlab**. After pulling this update, run `python3 -m pip install -r requirements.txt` on the VPS before restarting gunicorn.
+
 Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Keep `DATA_DIR` and `UPLOAD_DIR` on persistent disk.
 
 ## PythonAnywhere
@@ -70,3 +72,6 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - Website theme and Holiday Special Rental Offer banner settings live in SQLite `site_settings` (mirrored in `settings`). Public `GET /api/site-settings` and `GET /api/settings` return `website_theme` (`default` or `christmas`) and `holiday_promo_banner` (`1` by default). Admins update them with `PUT` or `POST /api/admin/site-settings`. Restart gunicorn after pulling so the table is created on startup.
 - Existing SQLite databases gain a `rent_comparisons_json` column automatically on startup. Public and admin house APIs expose `rent_comparisons` as `{source, price, url?}`. Restart gunicorn after pulling so the migration runs.
 - Keep `backend/logo.svg`, `backend/favicon-32.png`, `backend/apple-touch-icon.png`, and `backend/favicon.ico` with the API so `/share/<house_id>` pages can serve the Openporch Homes logo as the browser tab and phone bookmark icon.
+- After pulling the application form builder, run `python3 -m pip install -r requirements.txt` so **reportlab** (and Pillow) are installed, then restart gunicorn. Existing SQLite databases gain `answers_json`, `attachments_json`, and `form_snapshot_json` on `applications`, plus an `application_form_schema` table, automatically on startup. Uploaded application files live under `UPLOAD_DIR/applications/<application_id>/`.
+- New public endpoints: `GET /api/application-form`. `POST /api/applications` still accepts the original JSON body and now also accepts `multipart/form-data` with dynamic answers and file uploads.
+- New admin endpoints: `GET`/`PUT`/`POST /api/admin/application-form`, `GET /api/admin/applications/<id>/pdf`, `GET /api/admin/applications/<id>/files/<filename>`, and `POST /api/admin/applications/export-zip`.

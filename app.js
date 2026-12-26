@@ -45,6 +45,9 @@
     showcase: [],
     showcaseIndex: 0,
     showcaseTimer: null,
+    applicationForm: null,
+    applyFiles: {},
+    pendingApplyHouseId: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -70,9 +73,11 @@
   }
 
   async function api(path, options = {}) {
+    const headers = authHeaders(path, options.headers || {});
+    if (options.body instanceof FormData) delete headers["Content-Type"];
     const res = await fetch(API + path, {
       ...options,
-      headers: authHeaders(path, options.headers || {}),
+      headers,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -403,13 +408,157 @@
     requestAnimationFrame(() => grid.classList.remove("is-filtering"));
   }
 
+  function applyHouseSelect() {
+    return $("apply-house") || document.querySelector('#apply-fields [data-options-source="houses"]');
+  }
+
   function fillHouseSelect() {
-    const select = $("apply-house");
-    const current = select.value;
+    const select = applyHouseSelect();
+    if (!select) return;
+    const current = select.value || state.pendingApplyHouseId;
     select.innerHTML = `<option value="">Select a home</option>` + state.houses.map((house) =>
       `<option value="${house.id}">${escapeHtml(house.title || house.address)} — ${money(house.rent_price)}</option>`
     ).join("");
     if (current) select.value = current;
+  }
+
+  function fieldInputName(field) {
+    return field.id;
+  }
+
+  function fileAcceptAttr(field) {
+    const groups = field.accept || ["image", "pdf", "document"];
+    const parts = [];
+    if (groups.includes("image")) parts.push("image/*");
+    if (groups.includes("pdf")) parts.push(".pdf,application/pdf");
+    if (groups.includes("document")) parts.push(".pdf,.doc,.docx,.txt,.rtf,.odt");
+    return parts.join(",");
+  }
+
+  function renderApplyField(field) {
+    const required = field.required ? " required" : "";
+    const help = field.help_text ? `<small class="help">${escapeHtml(field.help_text)}</small>` : "";
+    const label = `${escapeHtml(field.label)}${field.required ? " *" : ""}`;
+    const full = ["long_text", "multi_select", "single_select", "yes_no", "file_upload"].includes(field.type) ? " full" : "";
+    if (field.type === "long_text") {
+      return `<label class="field${full}"><span>${label}</span><textarea name="${escapeHtml(field.id)}" placeholder="${escapeHtml(field.placeholder || "")}"${required}></textarea>${help}</label>`;
+    }
+    if (field.type === "number") {
+      const min = field.min != null ? ` min="${escapeHtml(field.min)}"` : "";
+      const value = field.id === "occupants" ? ` value="1"` : "";
+      return `<label class="field${full}"><span>${label}</span><input name="${escapeHtml(field.id)}" type="number"${min}${value} placeholder="${escapeHtml(field.placeholder || "")}"${required}>${help}</label>`;
+    }
+    if (field.type === "date") {
+      return `<label class="field${full}"><span>${label}</span><input name="${escapeHtml(field.id)}" type="date"${required}>${help}</label>`;
+    }
+    if (field.type === "yes_no") {
+      return `<div class="field${full}"><span>${label}</span><div class="apply-choice-list">
+        <label><input type="radio" name="${escapeHtml(field.id)}" value="yes"${required}> Yes</label>
+        <label><input type="radio" name="${escapeHtml(field.id)}" value="no"> No</label>
+      </div>${help}</div>`;
+    }
+    if (field.type === "dropdown" || field.options_source === "houses") {
+      const source = field.options_source === "houses" || field.id === "house_id" ? ` id="apply-house" data-options-source="houses"` : "";
+      const options = field.options_source === "houses"
+        ? `<option value="">${escapeHtml(field.placeholder || "Select a home")}</option>`
+        : `<option value="">${escapeHtml(field.placeholder || "Select an option")}</option>` + (field.options || []).map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("");
+      return `<label class="field${full}"><span>${label}</span><select name="${escapeHtml(field.id)}"${source}${required}>${options}</select>${help}</label>`;
+    }
+    if (field.type === "single_select") {
+      return `<div class="field${full}"><span>${label}</span><div class="apply-choice-list">${(field.options || []).map((option, index) =>
+        `<label><input type="radio" name="${escapeHtml(field.id)}" value="${escapeHtml(option)}"${required && index === 0 ? " required" : ""}> ${escapeHtml(option)}</label>`
+      ).join("")}</div>${help}</div>`;
+    }
+    if (field.type === "multi_select") {
+      return `<div class="field${full}"><span>${label}</span><div class="apply-choice-list">${(field.options || []).map((option) =>
+        `<label><input type="checkbox" name="${escapeHtml(field.id)}" value="${escapeHtml(option)}"> ${escapeHtml(option)}</label>`
+      ).join("")}</div>${help}</div>`;
+    }
+    if (field.type === "file_upload") {
+      const multiple = field.multiple ? " multiple" : "";
+      return `<div class="field${full}" data-file-field="${escapeHtml(field.id)}"><span>${label}</span>
+        <input type="file" data-file-input="${escapeHtml(field.id)}" accept="${escapeHtml(fileAcceptAttr(field))}"${multiple}${required}>
+        ${help}<div class="apply-file-list" data-file-list="${escapeHtml(field.id)}"></div></div>`;
+    }
+    const inputType = field.id === "email" || /email/i.test(field.label) ? "email" : field.id === "phone" || /phone/i.test(field.label) ? "tel" : "text";
+    const autocomplete = field.id === "full_name" ? "name" : field.id === "email" ? "email" : field.id === "phone" ? "tel" : field.id === "current_address" ? "street-address" : "on";
+    return `<label class="field${full}"><span>${label}</span><input name="${escapeHtml(field.id)}" type="${inputType}" autocomplete="${autocomplete}" placeholder="${escapeHtml(field.placeholder || "")}"${required}>${help}</label>`;
+  }
+
+  function renderApplyFileList(fieldId) {
+    const list = document.querySelector(`[data-file-list="${fieldId}"]`);
+    if (!list) return;
+    const files = state.applyFiles[fieldId] || [];
+    list.innerHTML = files.map((file, index) => {
+      const preview = file.type.startsWith("image/")
+        ? `<img src="${URL.createObjectURL(file)}" alt="">`
+        : `<div class="apply-file-fallback">${escapeHtml((file.name.split(".").pop() || "file").toUpperCase())}</div>`;
+      return `<div class="apply-file-item">${preview}<div><strong>${escapeHtml(file.name)}</strong><div class="muted">${Math.round(file.size / 1024)} KB</div></div>
+        <button class="btn btn-secondary" type="button" data-remove-file="${escapeHtml(fieldId)}" data-file-index="${index}">Remove</button></div>`;
+    }).join("");
+  }
+
+  function renderApplicationForm() {
+    const schema = state.applicationForm;
+    const wrap = $("apply-fields");
+    if (!wrap) return;
+    if (!schema || !(schema.fields || []).length) {
+      wrap.innerHTML = `<p class="help">The application form is not available right now.</p>`;
+      return;
+    }
+    if (schema.title) $("apply-title").textContent = schema.title;
+    if (schema.intro) $("apply-intro").textContent = schema.intro;
+    wrap.innerHTML = schema.fields.map(renderApplyField).join("");
+    fillHouseSelect();
+    Object.keys(state.applyFiles).forEach(renderApplyFileList);
+    prefillRenterForms();
+  }
+
+  async function loadApplicationForm() {
+    try {
+      const data = await api("/api/application-form");
+      state.applicationForm = data.schema;
+    } catch (_err) {
+      state.applicationForm = null;
+    }
+    renderApplicationForm();
+  }
+
+  function collectApplyAnswers() {
+    const schema = state.applicationForm || { fields: [] };
+    const answers = {};
+    schema.fields.forEach((field) => {
+      if (field.type === "file_upload") {
+        answers[field.id] = (state.applyFiles[field.id] || []).map((file) => file.name);
+        return;
+      }
+      if (field.type === "multi_select") {
+        answers[field.id] = [...document.querySelectorAll(`#apply-form [name="${field.id}"]:checked`)].map((input) => input.value);
+        return;
+      }
+      if (field.type === "yes_no" || field.type === "single_select") {
+        const checked = document.querySelector(`#apply-form [name="${field.id}"]:checked`);
+        answers[field.id] = checked ? checked.value : "";
+        return;
+      }
+      const input = document.querySelector(`#apply-form [name="${field.id}"]`);
+      answers[field.id] = input ? input.value : "";
+    });
+    return answers;
+  }
+
+  function validateApplyAnswers(answers) {
+    const schema = state.applicationForm || { fields: [] };
+    for (const field of schema.fields) {
+      if (!field.required) continue;
+      if (field.type === "file_upload") {
+        if (!(state.applyFiles[field.id] || []).length) return field.label + " is required.";
+        continue;
+      }
+      const value = answers[field.id];
+      if (value == null || value === "" || (Array.isArray(value) && !value.length)) return field.label + " is required.";
+    }
+    return "";
   }
 
   function areaStats() {
@@ -762,10 +911,11 @@
   function prefillRenterForms() {
     if (!state.renter) return;
     const apply = $("apply-form");
-    if (apply.full_name && !apply.full_name.value) apply.full_name.value = state.renter.full_name || "";
-    if (apply.email && !apply.email.value) apply.email.value = state.renter.email || "";
-    if (apply.phone && !apply.phone.value) apply.phone.value = state.renter.phone || "";
-    if (apply.move_in_date && !apply.move_in_date.value) apply.move_in_date.value = state.renter.move_in_date || "";
+    const named = (name) => apply.querySelector(`[name="${name}"]`);
+    if (named("full_name") && !named("full_name").value) named("full_name").value = state.renter.full_name || "";
+    if (named("email") && !named("email").value) named("email").value = state.renter.email || "";
+    if (named("phone") && !named("phone").value) named("phone").value = state.renter.phone || "";
+    if (named("move_in_date") && !named("move_in_date").value) named("move_in_date").value = state.renter.move_in_date || "";
     if ($("chat-name") && !$("chat-name").value) $("chat-name").value = state.renter.full_name || "";
     if ($("chat-email") && !$("chat-email").value) $("chat-email").value = state.renter.email || "";
   }
@@ -921,11 +1071,13 @@
         state.showcase = [];
       }
       applyCatalog(apiHouses, areas.areas || []);
+      await loadApplicationForm();
       startShowcaseRotation();
     } catch (_err) {
       $("status").hidden = false;
       $("status").textContent = "Live listings could not be loaded. Check that the Openporch Homes API is running.";
       applyCatalog([], []);
+      await loadApplicationForm();
     }
 
     if (state.userToken) {
@@ -1098,7 +1250,9 @@
       openOverlay($("lightbox"));
     }
     if (event.target.id === "detail-apply" && state.detail) {
-      $("apply-house").value = state.detail.id;
+      state.pendingApplyHouseId = state.detail.id;
+      const houseSelect = applyHouseSelect();
+      if (houseSelect) houseSelect.value = state.detail.id;
       closeOverlay($("detail-modal"));
       prefillRenterForms();
       openOverlay($("apply-modal"));
@@ -1324,7 +1478,9 @@
   });
 
   function openApply(houseId) {
-    if (houseId) $("apply-house").value = houseId;
+    if (houseId) state.pendingApplyHouseId = houseId;
+    const houseSelect = applyHouseSelect();
+    if (houseSelect && state.pendingApplyHouseId) houseSelect.value = state.pendingApplyHouseId;
     prefillRenterForms();
     openOverlay($("apply-modal"));
   }
@@ -1350,16 +1506,49 @@
     });
   });
 
+  $("apply-form").addEventListener("change", (event) => {
+    const input = event.target.closest("[data-file-input]");
+    if (!input) return;
+    const fieldId = input.getAttribute("data-file-input");
+    const field = ((state.applicationForm && state.applicationForm.fields) || []).find((item) => item.id === fieldId);
+    const incoming = [...(input.files || [])];
+    const current = field && field.multiple ? [...(state.applyFiles[fieldId] || []), ...incoming] : incoming.slice(0, 1);
+    state.applyFiles[fieldId] = current;
+    input.value = "";
+    renderApplyFileList(fieldId);
+  });
+  $("apply-form").addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-remove-file]");
+    if (!remove) return;
+    const fieldId = remove.getAttribute("data-remove-file");
+    const index = Number(remove.getAttribute("data-file-index"));
+    state.applyFiles[fieldId] = (state.applyFiles[fieldId] || []).filter((_, itemIndex) => itemIndex !== index);
+    renderApplyFileList(fieldId);
+  });
+
   $("apply-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     $("apply-error").hidden = true;
-    const form = new FormData(event.target);
-    const payload = Object.fromEntries(form.entries());
+    const answers = collectApplyAnswers();
+    const problem = validateApplyAnswers(answers);
+    if (problem) {
+      $("apply-error").hidden = false;
+      $("apply-error").textContent = problem;
+      return;
+    }
+    const body = new FormData();
+    body.append("answers", JSON.stringify(answers));
+    if (answers.house_id) body.append("house_id", answers.house_id);
+    Object.entries(state.applyFiles).forEach(([fieldId, files]) => {
+      (files || []).forEach((file) => body.append("file__" + fieldId, file, file.name));
+    });
     try {
-      const result = await api("/api/applications", { method: "POST", body: JSON.stringify(payload) });
+      const result = await api("/api/applications", { method: "POST", body });
       $("apply-confirm").hidden = false;
       $("apply-confirm").textContent = "Application received. Your reference ID is " + result.reference_id + ".";
       event.target.reset();
+      state.applyFiles = {};
+      renderApplicationForm();
       prefillRenterForms();
     } catch (err) {
       $("apply-error").hidden = false;
