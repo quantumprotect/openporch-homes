@@ -122,6 +122,77 @@
     })).filter((item) => item.source.trim() && String(item.price).trim());
   }
 
+  function moneyLabel(value) {
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return "";
+    return "$" + Math.abs(amount).toLocaleString();
+  }
+
+  function priceReviewNote(house) {
+    if (!house || house.price_review_adjustment == null || Number(house.price_review_adjustment) === 0) return "";
+    const adjustment = Number(house.price_review_adjustment);
+    const base = Number(house.price_review_base_rent);
+    if (Number.isFinite(base)) {
+      const reviewed = base + adjustment;
+      return `<div class="price-review-badge">Auto-reviewed: ${moneyLabel(base)} → ${moneyLabel(reviewed)}</div>`;
+    }
+    const sign = adjustment > 0 ? "+" : "-";
+    return `<div class="price-review-badge">Auto-reviewed: ${sign}${moneyLabel(adjustment)}</div>`;
+  }
+
+  function duplicateListLabel(matches) {
+    const lists = [...new Set((matches || []).map((item) => item.list_name).filter(Boolean))];
+    if (!lists.length) return "";
+    if (lists.length === 1) return lists[0];
+    return lists.join(" and ");
+  }
+
+  function duplicateBannerHtml(data) {
+    const results = Array.isArray(data && data.results) ? data.results.filter((item) => item.is_duplicate) : [];
+    const matches = (data && (data.matches || data.existing_matches)) || [];
+    if (!(data && data.is_duplicate) && !results.length && !matches.length) return "";
+    const items = results.length ? results : [{ address: "", duplicate_warning: data.duplicate_warning, matches, duplicate_lists: data.duplicate_lists }];
+    const lines = items.map((item) => {
+      const itemMatches = item.matches || item.existing_matches || [];
+      const listName = duplicateListLabel(itemMatches) || (item.duplicate_lists || []).join(" and ") || "House List or Review List";
+      const match = itemMatches[0] || {};
+      const detail = [match.address || item.address, match.list_name === "this batch" ? "same batch" : match.status].filter(Boolean).join(" · ");
+      const where = listName === "this batch" ? "this batch" : listName;
+      return `<li>Duplicate found: This address already exists in <strong>${escapeHtml(where)}</strong>${detail ? " (" + escapeHtml(detail) + ")" : ""}.</li>`;
+    });
+    return `<strong>Duplicate house warning</strong><ul>${lines.join("")}</ul>`;
+  }
+
+  function renderDuplicateBanner(id, data) {
+    const node = $(id);
+    if (!node) return;
+    const html = duplicateBannerHtml(data);
+    node.hidden = !html;
+    node.innerHTML = html;
+  }
+
+  function duplicateBadge(house) {
+    if (!house || !house.is_duplicate) return "";
+    const listName = duplicateListLabel(house.matches || house.existing_matches) || (house.duplicate_lists || []).join(" and ") || "another list";
+    const where = listName === "this batch" ? "this batch" : listName;
+    return `<div class="duplicate-badge">Duplicate: already in ${escapeHtml(where)}</div>`;
+  }
+
+  const duplicateTimers = {};
+  function scheduleDuplicateCheck(key, fn) {
+    clearTimeout(duplicateTimers[key]);
+    duplicateTimers[key] = setTimeout(fn, 350);
+  }
+
+  async function checkDuplicateAddresses(addresses, extra = {}) {
+    const cleaned = (addresses || []).map((item) => String(item || "").trim()).filter(Boolean);
+    if (!cleaned.length && !extra.text) return { is_duplicate: false, matches: [], results: [] };
+    return api("/api/admin/houses/check-duplicate", {
+      method: "POST",
+      body: JSON.stringify({ addresses: cleaned, ...extra }),
+    });
+  }
+
   function editorHtml(house, pending) {
     const photos = house.photos || [];
     return `<article class="item" data-house="${house.id}">
@@ -133,6 +204,8 @@
           <strong>${escapeHtml(house.title || house.address || "Untitled house")}</strong>
           <div class="muted">${escapeHtml([house.address, house.city, house.status].filter(Boolean).join(" · "))}</div>
           <div class="view-count">${Number(house.view_count || 0)} view${Number(house.view_count || 0) === 1 ? "" : "s"}</div>
+          ${priceReviewNote(house)}
+          ${duplicateBadge(house)}
           ${photos.length ? "" : `<div class="no-images-badge">No images found</div>`}
         </div>
         ${photos[0] ? `<img class="thumb" src="${photoUrl(photos[0].url)}" alt="">` : `<div class="thumb thumb-empty">No images found</div>`}
@@ -577,6 +650,7 @@
       $("gemini-key-error").hidden = false;
       $("gemini-key-error").textContent = err.message;
     }
+    fillAutoPriceReviewForm(settings);
   }
 
   function geminiKeyRowHtml(item, index, total) {
@@ -609,6 +683,127 @@
     state.geminiKeys = keys;
     $("gemini-key-list").innerHTML = keys.map((item, index) => geminiKeyRowHtml(item, index, keys.length)).join("")
       || `<p class="muted">No Gemini API keys yet. Add a key below to start address lookups.</p>`;
+  }
+
+  function selectedRadio(form, name, fallback) {
+    const checked = form.querySelector(`input[name="${name}"]:checked`);
+    return checked ? checked.value : fallback;
+  }
+
+  function snapReviewAmount(value, step) {
+    const amount = Number(value);
+    if (!Number.isFinite(amount) || amount <= 0) return step;
+    return Math.max(step, Math.round(amount / step) * step);
+  }
+
+  function snapFloorAmount(value, step) {
+    const amount = Number(value);
+    if (!Number.isFinite(amount) || amount < 50) return 50;
+    return Math.max(50, Math.round(amount / step) * step);
+  }
+
+  function reviewAmounts(step, minimum, maximum) {
+    const amounts = [];
+    for (let amount = minimum; amount <= maximum; amount += step) amounts.push(amount);
+    return amounts;
+  }
+
+  function floorReviewAmounts(step, minimum, maximum) {
+    if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || minimum < 50 || maximum < minimum) return [];
+    const start = Math.ceil(minimum / step) * step;
+    const amounts = [];
+    for (let amount = start; amount <= maximum; amount += step) amounts.push(amount);
+    return amounts;
+  }
+
+  function formatAmountList(amounts) {
+    const labels = amounts.map((amount) => "$" + Number(amount).toLocaleString());
+    if (labels.length <= 1) return labels[0] || "";
+    if (labels.length === 2) return labels.join(" or ");
+    return labels.slice(0, -1).join(", ") + ", or " + labels[labels.length - 1];
+  }
+
+  function updateAutoPriceReviewPreview(snap) {
+    const form = $("auto-price-review-form");
+    if (!form) return;
+    const enabled = form.elements.auto_price_review_enabled.checked;
+    const mode = selectedRadio(form, "auto_price_review_mode", "subtract");
+    const step = Number(selectedRadio(form, "auto_price_review_step", "50")) === 100 ? 100 : 50;
+    const minInput = form.elements.auto_price_review_min;
+    const maxInput = form.elements.auto_price_review_max;
+    const floorMinInput = form.elements.auto_price_review_floor_min;
+    const floorMaxInput = form.elements.auto_price_review_floor_max;
+    minInput.step = String(step);
+    maxInput.step = String(step);
+    minInput.min = String(step);
+    maxInput.min = String(step);
+    if (floorMinInput) {
+      floorMinInput.step = String(step);
+      floorMinInput.min = "50";
+    }
+    if (floorMaxInput) {
+      floorMaxInput.step = String(step);
+      floorMaxInput.min = "50";
+    }
+    let minimum = Number(minInput.value);
+    let maximum = Number(maxInput.value);
+    let floorMin = Number(floorMinInput && floorMinInput.value);
+    let floorMax = Number(floorMaxInput && floorMaxInput.value);
+    if (snap) {
+      minimum = snapReviewAmount(minInput.value, step);
+      maximum = snapReviewAmount(maxInput.value, step);
+      if (maximum < minimum) maximum = minimum;
+      minInput.value = String(minimum);
+      maxInput.value = String(maximum);
+      if (floorMinInput && floorMaxInput) {
+        floorMin = snapFloorAmount(floorMinInput.value, step);
+        floorMax = snapFloorAmount(floorMaxInput.value, step);
+        if (floorMax < floorMin) floorMax = floorMin;
+        floorMinInput.value = String(floorMin);
+        floorMaxInput.value = String(floorMax);
+      }
+    }
+    const preview = $("auto-price-review-preview");
+    if (!enabled) {
+      preview.textContent = "Auto price review is off. Newly added homes keep the official rent from lookup, import, or manual add.";
+      return;
+    }
+    if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || minimum < step || maximum < minimum || minimum % step || maximum % step) {
+      preview.textContent = `Enter a minimum and maximum in $${step} steps, with minimum no higher than maximum.`;
+      return;
+    }
+    const floorAmounts = floorReviewAmounts(step, floorMin, floorMax);
+    if (!Number.isFinite(floorMin) || !Number.isFinite(floorMax) || floorMin < 50 || floorMax < floorMin || !floorAmounts.length) {
+      preview.textContent = `Enter a minimum rent fallback range of at least $50, with at least one clean $${step} amount between the min and max.`;
+      return;
+    }
+    const amounts = reviewAmounts(step, minimum, maximum);
+    const verb = mode === "add" ? "add" : "subtract";
+    const prep = mode === "add" ? "to" : "from";
+    preview.textContent = `When enabled, newly added homes will randomly ${verb} ${formatAmountList(amounts)} ${prep} the official rent before review. If the reviewed rent falls below ${moneyLabel(floorMin)}, a clean $${step} amount between ${moneyLabel(floorMin)} and ${moneyLabel(floorMax)} is picked instead.`;
+  }
+
+  function fillAutoPriceReviewForm(settings) {
+    const form = $("auto-price-review-form");
+    if (!form) return;
+    form.elements.auto_price_review_enabled.checked = String(settings.auto_price_review_enabled ?? "0") === "1";
+    const mode = settings.auto_price_review_mode === "add" ? "add" : "subtract";
+    form.querySelectorAll('input[name="auto_price_review_mode"]').forEach((input) => {
+      input.checked = input.value === mode;
+    });
+    const step = String(settings.auto_price_review_step) === "100" ? "100" : "50";
+    form.querySelectorAll('input[name="auto_price_review_step"]').forEach((input) => {
+      input.checked = input.value === step;
+    });
+    form.elements.auto_price_review_min.value = settings.auto_price_review_min || "50";
+    form.elements.auto_price_review_max.value = settings.auto_price_review_max || "200";
+    if (form.elements.auto_price_review_floor_min) {
+      form.elements.auto_price_review_floor_min.value = settings.auto_price_review_floor_min || "1800";
+    }
+    if (form.elements.auto_price_review_floor_max) {
+      form.elements.auto_price_review_floor_max.value = settings.auto_price_review_floor_max || "1950";
+    }
+    updateAutoPriceReviewPreview(true);
   }
 
   function selectedIds(group) {
@@ -659,12 +854,39 @@
     btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
   });
 
+  $("lookup-address").addEventListener("input", () => {
+    scheduleDuplicateCheck("lookup", async () => {
+      try {
+        const data = await checkDuplicateAddresses([$("lookup-address").value]);
+        renderDuplicateBanner("lookup-duplicate", data);
+      } catch (_err) {
+        renderDuplicateBanner("lookup-duplicate", null);
+      }
+    });
+  });
+
+  $("batch-addresses").addEventListener("input", () => {
+    scheduleDuplicateCheck("batch", async () => {
+      try {
+        const addresses = $("batch-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
+        const data = await checkDuplicateAddresses(addresses);
+        renderDuplicateBanner("batch-duplicate", data);
+      } catch (_err) {
+        renderDuplicateBanner("batch-duplicate", null);
+      }
+    });
+  });
+
   $("lookup-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     $("lookup-status").textContent = "Looking up address…";
     try {
-      const data = await api("/api/admin/lookup", { method: "POST", body: JSON.stringify({ address: $("lookup-address").value.trim() }) });
-      $("lookup-status").textContent = "Added to pending review. " + (data.image_status || ("Photos downloaded: " + data.photos_downloaded + ".")) + ((data.warnings || []).length ? " Warnings: " + data.warnings.join(" ") : "");
+      const address = $("lookup-address").value.trim();
+      const preview = await checkDuplicateAddresses([address]);
+      renderDuplicateBanner("lookup-duplicate", preview);
+      const data = await api("/api/admin/lookup", { method: "POST", body: JSON.stringify({ address }) });
+      renderDuplicateBanner("lookup-duplicate", data);
+      $("lookup-status").textContent = "Added to pending review. " + (data.image_status || ("Photos downloaded: " + data.photos_downloaded + ".")) + ((data.warnings || []).length ? " Warnings: " + data.warnings.join(" ") : "") + (data.is_duplicate ? " " + (data.duplicate_warning || "Duplicate address found.") : "");
       await refreshStats();
     } catch (err) {
       $("lookup-status").textContent = err.message;
@@ -676,9 +898,13 @@
     const addresses = $("batch-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
     $("batch-status").textContent = "Looking up " + addresses.length + " addresses…";
     try {
+      const preview = await checkDuplicateAddresses(addresses);
+      renderDuplicateBanner("batch-duplicate", preview);
       const data = await api("/api/admin/lookup-batch", { method: "POST", body: JSON.stringify({ addresses }) });
       const failed = (data.results || []).filter((item) => !item.ok).map((item) => item.address + ": " + item.error);
-      $("batch-status").textContent = data.succeeded + " succeeded, " + data.failed + " failed." + (failed.length ? " " + failed.join(" · ") : "");
+      const dupes = (data.results || []).filter((item) => item.is_duplicate);
+      renderDuplicateBanner("batch-duplicate", { is_duplicate: dupes.length > 0, results: dupes });
+      $("batch-status").textContent = data.succeeded + " succeeded, " + data.failed + " failed." + (failed.length ? " " + failed.join(" · ") : "") + (dupes.length ? " " + dupes.length + " duplicate address" + (dupes.length === 1 ? "" : "es") + " found." : "");
       await refreshStats();
     } catch (err) {
       $("batch-status").textContent = err.message;
@@ -787,12 +1013,34 @@
   $("import-mode-report").addEventListener("click", () => setImportMode("report"));
   $("import-mode-json").addEventListener("click", () => setImportMode("json"));
 
+  async function previewImportDuplicates() {
+    const reportMode = $("import-mode-report").getAttribute("aria-pressed") === "true";
+    const file = $("import-file").files[0];
+    let text = $("import-json").value;
+    if (file && reportMode) text = await file.text();
+    if (!String(text || "").trim()) {
+      renderDuplicateBanner("import-duplicate", null);
+      return;
+    }
+    const data = await checkDuplicateAddresses([], { text, format: reportMode ? "report" : "json" });
+    renderDuplicateBanner("import-duplicate", data);
+  }
+
+  $("import-json").addEventListener("input", () => {
+    scheduleDuplicateCheck("import", () => previewImportDuplicates().catch(() => renderDuplicateBanner("import-duplicate", null)));
+  });
+  $("import-file").addEventListener("change", () => {
+    previewImportDuplicates().catch(() => renderDuplicateBanner("import-duplicate", null));
+  });
+
   $("import-houses").addEventListener("click", async () => {
     $("import-status").textContent = "Importing…";
     $("import-notes").hidden = true;
+    $("import-duplicate-results").hidden = true;
     const destination = $("import-destination").value;
     const file = $("import-file").files[0];
     try {
+      await previewImportDuplicates().catch(() => {});
       let data;
       if (file && $("import-mode-report").getAttribute("aria-pressed") === "true") {
         const body = new FormData();
@@ -813,8 +1061,17 @@
       }
       const where = data.status === "delisted" ? "the house list" : "pending review";
       const missing = data.houses_without_images || 0;
-      $("import-status").textContent = data.count + " house" + (data.count === 1 ? "" : "s") + " imported to " + where + ". " + (data.image_status || "") + (missing ? " Add photos from the house editor." : "");
+      const dupes = (data.created || []).filter((item) => item.is_duplicate);
+      $("import-status").textContent = data.count + " house" + (data.count === 1 ? "" : "s") + " imported to " + where + ". " + (data.image_status || "") + (missing ? " Add photos from the house editor." : "") + (dupes.length ? " " + dupes.length + " duplicate" + (dupes.length === 1 ? "" : "s") + " found." : "");
       showImportNotes(data);
+      renderDuplicateBanner("import-duplicate", { is_duplicate: dupes.length > 0, results: dupes });
+      const results = $("import-duplicate-results");
+      results.hidden = !dupes.length;
+      results.innerHTML = dupes.map((item) => {
+        const listName = duplicateListLabel(item.matches || item.existing_matches) || "House List or Review List";
+        const address = (item.house && (item.house.address || item.house.title)) || "Imported house";
+        return `<li>${escapeHtml(address)} already exists in the ${escapeHtml(listName)}.</li>`;
+      }).join("");
       $("import-file").value = "";
       await refreshStats();
     } catch (err) {
@@ -895,13 +1152,63 @@
     }
   });
 
+  $("auto-price-review-form").addEventListener("input", () => updateAutoPriceReviewPreview(false));
+  $("auto-price-review-form").addEventListener("change", () => updateAutoPriceReviewPreview(true));
+  $("auto-price-review-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("auto-price-review-status").hidden = true;
+    $("auto-price-review-error").hidden = true;
+    updateAutoPriceReviewPreview(true);
+    const form = event.target;
+    try {
+      await api("/api/admin/site-settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          auto_price_review_enabled: form.elements.auto_price_review_enabled.checked ? "1" : "0",
+          auto_price_review_mode: selectedRadio(form, "auto_price_review_mode", "subtract"),
+          auto_price_review_step: selectedRadio(form, "auto_price_review_step", "50"),
+          auto_price_review_min: form.elements.auto_price_review_min.value,
+          auto_price_review_max: form.elements.auto_price_review_max.value,
+          auto_price_review_floor_min: form.elements.auto_price_review_floor_min.value,
+          auto_price_review_floor_max: form.elements.auto_price_review_floor_max.value,
+        }),
+      });
+      $("auto-price-review-status").hidden = false;
+    } catch (err) {
+      $("auto-price-review-error").hidden = false;
+      $("auto-price-review-error").textContent = err.message;
+    }
+  });
+
+  function scheduleManualDuplicateCheck() {
+    scheduleDuplicateCheck("manual", async () => {
+      try {
+        const data = await checkDuplicateAddresses([$("manual-address").value], {
+          city: $("manual-city").value,
+          zip_code: $("manual-zip").value,
+        });
+        renderDuplicateBanner("manual-duplicate", data);
+      } catch (_err) {
+        renderDuplicateBanner("manual-duplicate", null);
+      }
+    });
+  }
+  ["manual-address", "manual-city", "manual-zip"].forEach((id) => {
+    $(id).addEventListener("input", scheduleManualDuplicateCheck);
+  });
+
   $("manual-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
-    await api("/api/admin/houses", { method: "POST", body: JSON.stringify(Object.fromEntries(form.entries())) });
+    const payload = Object.fromEntries(form.entries());
+    const preview = await checkDuplicateAddresses([payload.address], { city: payload.city, zip_code: payload.zip_code });
+    renderDuplicateBanner("manual-duplicate", preview);
+    const data = await api("/api/admin/houses", { method: "POST", body: JSON.stringify(payload) });
     event.target.reset();
+    if (event.target.elements.lease_term) event.target.elements.lease_term.value = "1 year";
+    renderDuplicateBanner("manual-duplicate", data);
     await refreshStats();
-    switchTab("pending");
+    switchTab(payload.status === "delisted" ? "houses" : "pending");
   });
 
   document.body.addEventListener("submit", async (event) => {
@@ -1104,7 +1411,7 @@
 
   function publicSiteUrl() {
     if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
-      return location.origin + "/index.html";
+      return location.origin + "/";
     }
     return "https://quantumprotect.github.io/openporch-homes/";
   }

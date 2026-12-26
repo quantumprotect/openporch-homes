@@ -1,14 +1,436 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script>
+    (function () {
+      var path = window.location.pathname || "";
+      if (/\.html$/i.test(path)) {
+        var next = path.replace(/index\.html$/i, "").replace(/admin\.html$/i, "admin/");
+        if (!/\/$/.test(next) && /\/admin$/i.test(next)) next += "/";
+        history.replaceState(null, "", next + window.location.search + window.location.hash);
+      }
+    })();
+  </script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="0; url=../admin.html">
-  <link rel="canonical" href="../admin.html">
   <title>Openporch Homes Admin</title>
-  <script>location.replace("../admin.html");</script>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="icon" href="../favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="../apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../admin.css">
 </head>
 <body>
-  <p><a href="../admin.html">Openporch Homes Admin</a></p>
+  <section class="login-screen" id="login-screen">
+    <form class="login-card" id="login-form">
+      <div class="brand-row">
+        <img src="../logo.svg" alt="">
+        <strong>Openporch Homes</strong>
+      </div>
+      <h1>Admin dashboard</h1>
+      <p>Sign in with the admin password configured on the server.</p>
+      <label class="field"><span>Password</span><input id="login-password" type="password" autocomplete="current-password" required></label>
+      <button class="btn btn-primary" type="submit">Sign in</button>
+      <p class="err" id="login-error" hidden></p>
+    </form>
+  </section>
+
+  <div class="shell" id="app-shell" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand">
+        <img src="../logo.svg" alt="">
+        <div><strong>Openporch Homes</strong><span>Admin</span></div>
+      </div>
+      <button class="tab" type="button" data-tab="add" aria-current="page">Add Houses</button>
+      <button class="tab" type="button" data-tab="pending">Pending Review <span class="badge" id="badge-pending" hidden>0</span></button>
+      <button class="tab" type="button" data-tab="houses">Houses List</button>
+      <button class="tab" type="button" data-tab="applications">Applications <span class="badge" id="badge-apps" hidden>0</span></button>
+      <button class="tab" type="button" data-tab="form-builder">Application Form Builder</button>
+      <button class="tab" type="button" data-tab="renters">Renters</button>
+      <button class="tab" type="button" data-tab="chat">Agent Chat <span class="badge" id="badge-chat" hidden>0</span></button>
+      <button class="tab" type="button" data-tab="settings">Site & Contact Settings</button>
+      <div class="spacer"></div>
+      <a class="tab" href="../">View public site</a>
+      <button class="tab" type="button" id="logout">Sign out</button>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <button class="btn btn-secondary" type="button" id="menu-btn">Menu</button>
+        <strong>Openporch Admin</strong>
+      </div>
+
+      <section class="panel" id="panel-add">
+        <h2>Add houses</h2>
+        <p class="lead">Look up a California address with Gemini, build a copyable AI prompt, import a `.txt` rental report or JSON, or create a blank listing. New imports land in Pending Review unless you send them to the house list.</p>
+        <div class="grid-2">
+          <form class="card" id="lookup-form">
+            <h3>Single address lookup</h3>
+            <label class="field"><span>Address</span><input id="lookup-address" required placeholder="123 Main St, Oakland, CA"></label>
+            <div class="duplicate-banner" id="lookup-duplicate" hidden></div>
+            <button class="btn btn-primary" type="submit">Look up and add</button>
+            <p class="muted" id="lookup-status"></p>
+          </form>
+          <form class="card" id="batch-form">
+            <h3>Multiple addresses</h3>
+            <label class="field"><span>One address per line</span><textarea id="batch-addresses" placeholder="123 Main St, Oakland, CA&#10;88 Willow St, San Jose, CA"></textarea></label>
+            <div class="duplicate-banner" id="batch-duplicate" hidden></div>
+            <button class="btn btn-primary" type="submit">Look up batch</button>
+            <p class="muted" id="batch-status"></p>
+          </form>
+        </div>
+        <div class="card prompt-builder" id="prompt-card">
+          <h3>Copyable Prompt Builder</h3>
+          <p class="lead">Paste a California address, or add more addresses. The complete California Rental Report prompt updates live with numbered addresses, ready to copy into any AI. The prompt asks each lookup to report the official rent — typically Zillow, Redfin, Rent.com, or the top real estate website — record other sites’ rents, and collect accurate photo URLs from one source only, preferring Zillow, then Redfin, then Rent.com.</p>
+          <div id="prompt-address-list">
+            <div class="prompt-address-row">
+              <label class="field"><span>Address 1</span><input class="prompt-address" type="text" placeholder="123 Main St, Oakland, CA" autocomplete="street-address"></label>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn btn-secondary" type="button" id="prompt-add-address">+ Add another address</button>
+          </div>
+          <label class="field"><span>Or paste multiple addresses, one per line</span><textarea id="prompt-addresses" placeholder="123 Main St, Oakland, CA&#10;88 Willow St, San Jose, CA"></textarea></label>
+          <label class="field"><span>Complete prompt</span><textarea id="prompt-output" readonly></textarea></label>
+          <div class="row prompt-copy-row">
+            <button class="btn btn-primary" type="button" id="prompt-copy">Copy Prompt</button>
+            <p class="ok" id="prompt-copy-status" hidden>Copied. Paste this prompt into any AI, then import the .txt report below.</p>
+          </div>
+          <div class="import-panel">
+            <h3>Import the AI report</h3>
+            <p class="lead">Paste the `.txt` report here, or upload `california_rental_report.txt`. JSON import is still available.</p>
+            <div class="row import-tabs">
+              <button class="chip" type="button" id="import-mode-report" aria-pressed="true">.txt Report</button>
+              <button class="chip" type="button" id="import-mode-json" aria-pressed="false">JSON</button>
+            </div>
+            <label class="field"><span id="import-paste-label">Paste AI .txt report</span><textarea id="import-json" placeholder="Paste the California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."></textarea></label>
+            <label class="field"><span>Or upload a .txt report</span><input id="import-file" type="file" accept=".txt,text/plain"></label>
+            <label class="field"><span>Import into</span>
+              <select id="import-destination">
+                <option value="pending">Pending Review</option>
+                <option value="delisted">House List (unlisted)</option>
+              </select>
+            </label>
+            <div class="duplicate-banner" id="import-duplicate" hidden></div>
+            <button class="btn btn-secondary" type="button" id="import-houses">Import houses</button>
+            <p class="muted" id="import-status"></p>
+            <ul class="import-notes" id="import-notes" hidden></ul>
+            <ul class="duplicate-results" id="import-duplicate-results" hidden></ul>
+          </div>
+        </div>
+        <form class="card" id="manual-form">
+          <h3>Manual add</h3>
+          <div class="editor">
+            <label class="field"><span>Title</span><input name="title"></label>
+            <label class="field"><span>Address</span><input name="address" id="manual-address" required></label>
+            <label class="field"><span>City</span><input name="city" id="manual-city"></label>
+            <label class="field"><span>ZIP</span><input name="zip_code" id="manual-zip"></label>
+            <label class="field"><span>Monthly rent</span><input name="rent_price" inputmode="decimal" placeholder="2400"></label>
+            <label class="field"><span>Lease term</span><input name="lease_term" value="1 year"></label>
+            <label class="field"><span>Start as</span>
+              <select name="status"><option value="pending">Pending review</option><option value="delisted">Houses list (unlisted)</option></select>
+            </label>
+          </div>
+          <div class="duplicate-banner" id="manual-duplicate" hidden></div>
+          <button class="btn btn-secondary" type="submit">Create house</button>
+        </form>
+      </section>
+
+      <section class="panel" id="panel-pending" hidden>
+        <h2>Pending review</h2>
+        <p class="lead">Inspect every field and photo before a house can appear on the public site.</p>
+        <div class="toolbar bulk-bar">
+          <label class="choice"><input type="checkbox" id="pending-select-all"> Select all</label>
+          <button class="btn btn-primary" type="button" id="pending-bulk-approve">Approve selected into house list</button>
+          <button class="btn btn-secondary" type="button" id="pending-bulk-publish">Approve & list selected</button>
+        </div>
+        <div class="house-list" id="pending-list"></div>
+      </section>
+
+      <section class="panel" id="panel-houses" hidden>
+        <h2>Houses list</h2>
+        <p class="lead">Approved inventory. List publicly, delist, edit, or delete at any time.</p>
+        <div class="toolbar">
+          <input id="house-search" type="search" placeholder="Search inventory">
+          <select id="house-status-filter">
+            <option value="">All approved</option>
+            <option value="public">Public</option>
+            <option value="delisted">Unlisted</option>
+          </select>
+        </div>
+        <div class="toolbar bulk-bar">
+          <label class="choice"><input type="checkbox" id="houses-select-all"> Select all</label>
+          <button class="btn btn-primary" type="button" id="houses-bulk-list">List selected publicly</button>
+        </div>
+        <div class="house-list" id="houses-list"></div>
+      </section>
+
+      <section class="panel" id="panel-applications" hidden>
+        <h2>Applications</h2>
+        <p class="lead">Review saved rental applications, download a PDF, or export a compressed folder of selected or all submissions.</p>
+        <div class="toolbar">
+          <select id="app-status-filter">
+            <option value="">All statuses</option>
+            <option value="new">New</option>
+            <option value="reviewing">Reviewing</option>
+            <option value="approved">Approved</option>
+            <option value="declined">Declined</option>
+          </select>
+          <label class="choice"><input type="checkbox" id="apps-select-all"> Select All</label>
+          <button class="btn btn-secondary" type="button" id="apps-download-selected">Download Selected (.zip)</button>
+          <button class="btn btn-primary" type="button" id="apps-download-all">Download All (.zip)</button>
+        </div>
+        <div class="app-list" id="app-list"></div>
+      </section>
+
+      <section class="panel" id="panel-form-builder" hidden>
+        <h2>Application Form Builder</h2>
+        <p class="lead">Design the public rental application like a form website. Add questions, edit options, drag to reorder, then save. Applicants see the saved form immediately.</p>
+        <div class="builder-toolbar card">
+          <label class="field"><span>Form title</span><input id="builder-title" maxlength="240"></label>
+          <label class="field"><span>Intro text</span><textarea id="builder-intro" maxlength="500"></textarea></label>
+          <div class="builder-add">
+            <span class="muted">Add a field</span>
+            <div class="row" id="builder-add-types"></div>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" type="button" id="builder-save">Save form</button>
+            <button class="btn btn-secondary" type="button" id="builder-reset">Reset to Default Template</button>
+            <p class="ok" id="builder-status" hidden>Form saved. The public application now uses this layout.</p>
+            <p class="err" id="builder-error" hidden></p>
+          </div>
+        </div>
+        <div class="builder-layout">
+          <div class="card">
+            <h3>Fields</h3>
+            <p class="muted">Drag a field, or use Move Up and Move Down.</p>
+            <div class="builder-fields" id="builder-fields"></div>
+          </div>
+          <div class="card" id="builder-editor-card">
+            <h3>Edit field</h3>
+            <div id="builder-editor"><p class="muted">Select a field to edit its label, help text, required setting, and options.</p></div>
+          </div>
+          <div class="card">
+            <h3>Live preview</h3>
+            <div class="builder-preview" id="builder-preview"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-renters" hidden>
+        <h2>Renters</h2>
+        <p class="lead">Registered renter accounts, including verification status and desired move-in dates.</p>
+        <div class="app-list" id="renter-list"></div>
+      </section>
+
+      <section class="panel" id="panel-chat" hidden>
+        <h2>Agent chat</h2>
+        <p class="lead">Replies reach applicants through the public chat widget.</p>
+        <div class="chat-layout">
+          <div class="thread-list" id="thread-list"></div>
+          <div class="chat-log">
+            <div class="messages" id="admin-messages"><p class="muted" style="padding:12px">Select a conversation.</p></div>
+            <form class="reply" id="admin-reply">
+              <input id="admin-reply-input" placeholder="Write a reply" required>
+              <button class="btn btn-primary" type="submit">Send</button>
+            </form>
+            <div class="row" style="padding:0 10px 10px">
+              <button class="btn btn-secondary" type="button" id="resolve-thread">Mark resolved</button>
+              <button class="btn btn-danger" type="button" id="delete-thread">Delete thread</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-settings" hidden>
+        <h2>Site & contact settings</h2>
+        <p class="lead">Saved changes appear on the public site immediately.</p>
+        <form class="card" id="settings-form">
+          <div class="editor">
+            <label class="field"><span>Brand name</span><input name="brand_name"></label>
+            <label class="field"><span>Tagline</span><input name="tagline"></label>
+            <label class="field"><span>Agent name</span><input name="agent_name"></label>
+            <label class="field"><span>Email</span><input name="email" type="email"></label>
+            <label class="field"><span>Phone</span><input name="phone"></label>
+            <label class="field"><span>Office address</span><input name="office_address"></label>
+            <label class="field full"><span>Hours</span><input name="hours"></label>
+            <label class="field full"><span>License / DRE note</span><input name="license_note"></label>
+            <label class="field full"><span>Hero headline</span><input name="hero_headline"></label>
+            <label class="field full"><span>Hero subcopy</span><textarea name="hero_subcopy"></textarea></label>
+            <label class="field full"><span>About copy</span><textarea name="about_copy"></textarea></label>
+          </div>
+          <button class="btn btn-primary" type="submit">Save settings</button>
+          <p class="ok" id="settings-status" hidden>Settings saved.</p>
+        </form>
+
+        <form class="card" id="theme-form">
+          <h3>Website Theme</h3>
+          <p class="lead">Switch the public site between the default Openporch look and a calm Christmas theme. Visitors see the change immediately, and you can return to Default at any time.</p>
+          <div class="theme-choices">
+            <label class="theme-choice">
+              <input type="radio" name="website_theme" value="default" checked>
+              <span class="theme-swatch theme-swatch-default" aria-hidden="true"></span>
+              <span>
+                <strong>Default</strong>
+                <small>Warm cream, terracotta, and coastal teal.</small>
+              </span>
+            </label>
+            <label class="theme-choice">
+              <input type="radio" name="website_theme" value="christmas">
+              <span class="theme-swatch theme-swatch-christmas" aria-hidden="true"></span>
+              <span>
+                <strong>Christmas</strong>
+                <small>Evergreen, candlelight gold, and winter cream.</small>
+              </span>
+            </label>
+          </div>
+          <button class="btn btn-primary" type="submit">Save website theme</button>
+          <p class="ok" id="theme-status" hidden>Website theme saved.</p>
+          <p class="err" id="theme-error" hidden></p>
+        </form>
+
+        <form class="card" id="holiday-offer-form">
+          <h3>Holiday Special Rental Offer</h3>
+          <p class="lead">Show or hide the animated Holiday Special Rental Offer banner on the homepage and in signed-in Saved Houses. This toggle is independent of the website theme.</p>
+          <label class="choice"><input type="checkbox" name="holiday_promo_banner" checked> Show the Holiday Special Rental Offer banner</label>
+          <p class="muted">Offer: 1 month rent free when you make rental payment for your first 5 months, or 2 months rent free when you make rental payment for your first 10 months.</p>
+          <button class="btn btn-primary" type="submit">Save holiday offer</button>
+          <p class="ok" id="holiday-offer-status" hidden>Holiday offer setting saved.</p>
+          <p class="err" id="holiday-offer-error" hidden></p>
+        </form>
+
+        <section class="card" id="gemini-keys-card">
+          <h3>Gemini API Keys &amp; Quota Fallback</h3>
+          <p class="lead">Lookups keep using the active key until it reaches its quota limit, then automatically switch to the next key and stay on it.</p>
+          <div class="gemini-key-list" id="gemini-key-list"><p class="muted">Loading Gemini API keys…</p></div>
+          <form id="gemini-key-form">
+            <div class="editor">
+              <label class="field"><span>Gemini API key</span><input id="gemini-key-value" name="api_key" type="password" autocomplete="off" required placeholder="Paste a Gemini API key"></label>
+              <label class="field"><span>Label (optional)</span><input id="gemini-key-label" name="label" maxlength="80" placeholder="Primary Key"></label>
+            </div>
+            <label class="choice"><input type="checkbox" id="gemini-key-set-active" name="set_active"> Set as active key</label>
+            <button class="btn btn-primary" type="submit">Add Gemini API key</button>
+            <p class="ok" id="gemini-key-status" hidden></p>
+            <p class="err" id="gemini-key-error" hidden></p>
+          </form>
+        </section>
+
+        <form class="card" id="auto-price-review-form">
+          <h3>Auto Price Review</h3>
+          <p class="lead">When this is on, newly added homes get a random official-rent adjustment before they appear in Pending Review. Other website rents stay unchanged so Compare Rent still shows the original listed prices.</p>
+          <label class="switch-row">
+            <input type="checkbox" name="auto_price_review_enabled" id="auto-price-review-enabled">
+            <span class="switch" aria-hidden="true"></span>
+            <span>Enable auto price review</span>
+          </label>
+          <div class="review-choice-grid">
+            <fieldset class="review-fieldset">
+              <legend>Direction</legend>
+              <label class="choice"><input type="radio" name="auto_price_review_mode" value="subtract" checked> Subtract from official rent</label>
+              <label class="choice"><input type="radio" name="auto_price_review_mode" value="add"> Add to official rent</label>
+            </fieldset>
+            <fieldset class="review-fieldset">
+              <legend>Increment</legend>
+              <label class="choice"><input type="radio" name="auto_price_review_step" value="50" checked> $50 increments</label>
+              <label class="choice"><input type="radio" name="auto_price_review_step" value="100"> $100 increments</label>
+            </fieldset>
+          </div>
+          <div class="editor review-range">
+            <label class="field"><span>Minimum amount</span><input name="auto_price_review_min" id="auto-price-review-min" type="number" min="50" step="50" value="50" inputmode="numeric"></label>
+            <label class="field"><span>Maximum amount</span><input name="auto_price_review_max" id="auto-price-review-max" type="number" min="50" step="50" value="200" inputmode="numeric"></label>
+          </div>
+          <div class="editor review-range">
+            <label class="field"><span>Minimum rent fallback min</span><input name="auto_price_review_floor_min" id="auto-price-review-floor-min" type="number" min="50" step="50" value="1800" inputmode="numeric"></label>
+            <label class="field"><span>Minimum rent fallback max</span><input name="auto_price_review_floor_max" id="auto-price-review-floor-max" type="number" min="50" step="50" value="1950" inputmode="numeric"></label>
+          </div>
+          <p class="muted">Minimum Rent Fallback Range: if the auto-reviewed rent falls below the minimum, a clean $50 or $100 amount inside this range is used instead.</p>
+          <p class="review-preview" id="auto-price-review-preview">When enabled, newly added homes will randomly subtract $50, $100, $150, or $200 from the official rent before review. If the reviewed rent falls below $1,800, a clean $50/$100 amount between $1,800 and $1,950 is picked instead.</p>
+          <button class="btn btn-primary" type="submit">Save auto price review</button>
+          <p class="ok" id="auto-price-review-status" hidden>Auto price review settings saved.</p>
+          <p class="err" id="auto-price-review-error" hidden></p>
+        </form>
+
+        <form class="card" id="showcase-form">
+          <h3>Homepage showcase</h3>
+          <p class="lead">Choose how featured homes are selected on the public homepage.</p>
+          <label class="choice"><input type="radio" name="homepage_showcase_mode" value="standard" checked> Standard featured homes</label>
+          <label class="choice"><input type="radio" name="homepage_showcase_mode" value="rotate_top_viewed"> Rotate top-viewed homes every 10 seconds, prioritizing the visitor’s location</label>
+          <button class="btn btn-primary" type="submit">Save showcase mode</button>
+          <p class="ok" id="showcase-status" hidden>Showcase mode saved.</p>
+        </form>
+
+        <form class="card" id="discord-form">
+          <h3>Discord Notifications</h3>
+          <p class="lead">Alerts go to the webhook below. Leave the URL blank to fall back to the DISCORD_WEBHOOK_URL environment variable.</p>
+          <label class="field"><span>Discord Webhook URL</span><input name="discord_webhook_url" type="url" placeholder="https://discord.com/api/webhooks/..." autocomplete="off"></label>
+          <div class="toggle-list">
+            <label><input type="checkbox" name="notify_visit" checked> Renter visits website</label>
+            <label><input type="checkbox" name="notify_house_view" checked> House address viewed</label>
+            <label><input type="checkbox" name="notify_phone_view" checked> Phone number viewed</label>
+            <label><input type="checkbox" name="notify_application" checked> Application submitted</label>
+            <label><input type="checkbox" name="notify_signup" checked> New renter registered</label>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" type="submit">Save Discord settings</button>
+            <button class="btn btn-secondary" type="button" id="test-discord">Send Test Notification</button>
+          </div>
+          <p class="ok" id="discord-status" hidden></p>
+          <p class="err" id="discord-error" hidden></p>
+        </form>
+
+        <form class="card" id="signup-mode-form">
+          <h3>Renter Signup Verification</h3>
+          <p class="lead">Choose how new renter accounts prove they are real.</p>
+          <label class="choice"><input type="radio" name="signup_verification_mode" value="email"> Email verification — 6-digit verification code emailed to renter</label>
+          <label class="choice"><input type="radio" name="signup_verification_mode" value="robot" checked> I'm not a robot (Captcha) — built-in Openporch Protect challenge</label>
+          <button class="btn btn-primary" type="submit">Save verification mode</button>
+          <p class="ok" id="signup-mode-status" hidden>Verification mode saved.</p>
+        </form>
+
+        <form class="card" id="password-form">
+          <h3>Change Admin Password</h3>
+          <label class="field"><span>Current Password</span><input name="current_password" type="password" autocomplete="current-password" required></label>
+          <label class="field"><span>New Password</span><input name="new_password" type="password" minlength="8" autocomplete="new-password" required></label>
+          <label class="field"><span>Confirm New Password</span><input name="confirm_password" type="password" minlength="8" autocomplete="new-password" required></label>
+          <button class="btn btn-primary" type="submit">Save password</button>
+          <p class="ok" id="password-status" hidden>Password updated.</p>
+          <p class="err" id="password-error" hidden></p>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-admin" id="share-modal" hidden>
+    <div class="card share-card">
+      <div class="row" style="justify-content:space-between">
+        <strong>Share Listing</strong>
+        <button class="btn btn-secondary" type="button" id="share-close">Close</button>
+      </div>
+      <p class="lead">This link includes the house title, rent, beds, baths, square footage, city, and the first/cover photo for Facebook and other social previews.</p>
+      <div class="share-preview" id="share-preview"></div>
+      <label class="field"><span>Share link</span><input id="share-link" readonly></label>
+      <div class="row">
+        <button class="btn btn-primary" type="button" id="share-copy">Copy Link</button>
+        <button class="btn btn-secondary" type="button" id="share-open">Open</button>
+      </div>
+      <p class="ok" id="share-status" hidden>Link copied.</p>
+    </div>
+  </div>
+
+  <div class="modal-admin" id="app-detail-modal" hidden>
+    <div class="card app-detail-card">
+      <div class="row" style="justify-content:space-between">
+        <strong id="app-detail-title">Application</strong>
+        <button class="btn btn-secondary" type="button" id="app-detail-close">Close</button>
+      </div>
+      <div id="app-detail-body"></div>
+    </div>
+  </div>
+
+  <script src="../config.js"></script>
+  <script src="../admin.js"></script>
 </body>
 </html>

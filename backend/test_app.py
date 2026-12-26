@@ -12,6 +12,19 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import create_app, parse_json_payload, sniff_image
+from rental_report import select_single_source_image_urls
+from price_review import (
+    apply_auto_price_review,
+    auto_price_review_amounts,
+    auto_price_review_floor_amounts,
+    pick_auto_price_review_amount,
+    pick_auto_price_review_floor_amount,
+)
+from duplicates import (
+    fingerprints_match,
+    house_fingerprint,
+    normalize_address_text,
+)
 
 
 TINY_PNG = (
@@ -200,6 +213,7 @@ class PacificCrestTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 201)
         house_id = created.get_json()["house"]["id"]
+        self.assertEqual(created.get_json()["house"]["lease_term"], "1 year")
         public = self.client.get("/api/houses").get_json()
         self.assertEqual(public["count"], 0)
         pending = self.client.get("/api/admin/houses?status=pending", headers=self.auth(token)).get_json()
@@ -464,7 +478,7 @@ class PacificCrestTests(unittest.TestCase):
         payload = res.get_json()
         self.assertEqual(payload["house"]["status"], "pending")
         self.assertEqual(payload["photos_downloaded"], 1)
-        self.assertEqual(len(payload["photos_skipped"]), 1)
+        self.assertEqual(payload["house"]["photo_urls"], ["https://example.com/home.png"])
         self.assertEqual(self.client.get("/api/houses").get_json()["count"], 0)
 
     def test_gemini_grounding_400_falls_back_without_tools(self):
@@ -778,7 +792,10 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("[SECTION_11_SUMMARY_AND_RENTER_NOTES]", prompt)
         self.assertIn("OTHER_SITE_RENT_PRICES", prompt)
         self.assertIn("Zillow", prompt)
-        self.assertIn("lowest verified monthly rent", prompt.lower())
+        self.assertIn("official rent price", prompt.lower())
+        self.assertIn("typically zillow", prompt.lower())
+        self.assertNotIn("lowest verified monthly rent", prompt.lower())
+        self.assertNotIn("lowest source rent is official", prompt.lower())
         self.assertNotIn("JSON array", prompt)
         address_block = prompt.rsplit("[ADDRESSES_START]", 1)[-1]
         self.assertIn("1. 10 First St, Oakland, CA", address_block)
@@ -832,7 +849,7 @@ class PacificCrestTests(unittest.TestCase):
             "ESTIMATED_RENT_USD": extras.get("ESTIMATED_RENT_USD", "N/A"),
             "SECURITY_DEPOSIT_USD": extras.get("SECURITY_DEPOSIT_USD", "$3,450"),
             "APPLICATION_FEE_USD": "N/A",
-            "LEASE_DURATION_OPTIONS": "12 months",
+            "LEASE_DURATION_OPTIONS": extras.get("LEASE_DURATION_OPTIONS", "12 months"),
             "AVAILABLE_DATE": extras.get("AVAILABLE_DATE", "Immediate"),
             "MOVE_IN_SPECIALS": "NONE",
             "UTILITIES_INCLUDED": extras.get("UTILITIES_INCLUDED", "Water | Trash"),
@@ -1675,7 +1692,10 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("window.location.replace", html)
         self.assertIn("https://example.com/openporch/?house=" + house_id, html)
         local = self.client.get("/share/" + house_id + "?site=http://127.0.0.1:8000/index.html")
-        self.assertIn("http://127.0.0.1:8000/index.html?house=" + house_id, local.get_data(as_text=True))
+        local_html = local.get_data(as_text=True)
+        self.assertIn("http://127.0.0.1:8000/?house=" + house_id, local_html)
+        self.assertNotIn("index.html", local_html)
+        self.assertNotIn(".html", local_html)
         self.assertNotIn("http-equiv=\"refresh\"", html)
         missing = self.client.get("/share/does-not-exist")
         self.assertEqual(missing.status_code, 404)
@@ -1823,7 +1843,7 @@ class PacificCrestTests(unittest.TestCase):
             [{"source": "Realtor.com", "price": 3600}],
         )
 
-    def test_official_rent_uses_lowest_source_price(self):
+    def test_official_rent_keeps_reported_price(self):
         token = self.login()
         higher_monthly = self._report([
             self._report_property(
@@ -1844,17 +1864,19 @@ class PacificCrestTests(unittest.TestCase):
         )
         self.assertEqual(imported.status_code, 201, imported.get_json())
         house = imported.get_json()["created"][0]["house"]
-        self.assertEqual(house["rent_price"], 3400)
+        self.assertEqual(house["rent_price"], 3600)
+        self.assertEqual(house["deposit"], 3600)
         self.assertEqual([item["price"] for item in house["rent_comparisons"]], [3450, 3400, 3500])
         house_id = house["id"]
 
         override = self.client.put(
             f"/api/admin/houses/{house_id}",
             headers=self.auth(token),
-            json={"rent_price": 3550},
+            json={"rent_price": 3550, "deposit": 1800},
         )
         self.assertEqual(override.status_code, 200, override.get_json())
         self.assertEqual(override.get_json()["house"]["rent_price"], 3550)
+        self.assertEqual(override.get_json()["house"]["deposit"], 1800)
         self.assertEqual(len(override.get_json()["house"]["rent_comparisons"]), 3)
 
         missing_monthly = self._report([
@@ -1877,14 +1899,14 @@ class PacificCrestTests(unittest.TestCase):
         )
         self.assertEqual(missing_import.status_code, 201, missing_import.get_json())
         missing_house = missing_import.get_json()["created"][0]["house"]
-        self.assertEqual(missing_house["rent_price"], 3200)
+        self.assertEqual(missing_house["rent_price"], 3900)
         self.assertEqual([item["source"] for item in missing_house["rent_comparisons"]], ["Redfin", "Zillow"])
 
         json_import = self.client.post(
             "/api/admin/import",
             headers=self.auth(token),
             json={
-                "title": "JSON lowest rent",
+                "title": "JSON official rent",
                 "address": "630 Market St",
                 "city": "Oakland",
                 "rent_price": 3600,
@@ -1896,7 +1918,8 @@ class PacificCrestTests(unittest.TestCase):
         )
         self.assertEqual(json_import.status_code, 201, json_import.get_json())
         json_house = json_import.get_json()["created"][0]["house"]
-        self.assertEqual(json_house["rent_price"], 3375)
+        self.assertEqual(json_house["rent_price"], 3600)
+        self.assertEqual(json_house["deposit"], 3600)
         self.assertEqual(len(json_house["rent_comparisons"]), 2)
 
         report = self._report([
@@ -1935,7 +1958,8 @@ class PacificCrestTests(unittest.TestCase):
             )
         self.assertEqual(lookup.status_code, 201, lookup.get_json())
         lookup_house = lookup.get_json()["house"]
-        self.assertEqual(lookup_house["rent_price"], 3250)
+        self.assertEqual(lookup_house["rent_price"], 3800)
+        self.assertEqual(lookup_house["deposit"], 3800)
         self.assertEqual([item["price"] for item in lookup_house["rent_comparisons"]], [3250, 3300])
 
     def _custom_application_schema(self):
@@ -2461,6 +2485,1008 @@ class PacificCrestTests(unittest.TestCase):
         keys = self.client.get("/api/admin/gemini-keys", headers=self.auth(token)).get_json()["keys"]
         active = next(item for item in keys if item["is_active"])
         self.assertEqual(active["masked_key"], "TEST…1234")
+
+    def _enable_auto_price_review(self, token, **overrides):
+        payload = {
+            "auto_price_review_enabled": "1",
+            "auto_price_review_mode": "subtract",
+            "auto_price_review_step": "50",
+            "auto_price_review_min": "50",
+            "auto_price_review_max": "200",
+        }
+        payload.update(overrides)
+        res = self.client.put("/api/admin/site-settings", headers=self.auth(token), json=payload)
+        self.assertEqual(res.status_code, 200, res.get_json())
+        return res.get_json()["settings"]
+
+    def test_auto_price_review_settings_defaults_save_and_validation(self):
+        public = self.client.get("/api/settings").get_json()["settings"]
+        self.assertNotIn("auto_price_review_enabled", public)
+        site = self.client.get("/api/site-settings").get_json()["settings"]
+        self.assertNotIn("auto_price_review_enabled", site)
+
+        denied = self.client.put("/api/admin/site-settings", json={"auto_price_review_enabled": "1"})
+        self.assertEqual(denied.status_code, 401)
+        denied_get = self.client.get("/api/admin/site-settings")
+        self.assertEqual(denied_get.status_code, 401)
+
+        token = self.login()
+        admin = self.client.get("/api/admin/settings", headers=self.auth(token)).get_json()["settings"]
+        self.assertEqual(admin["auto_price_review_enabled"], "0")
+        self.assertEqual(admin["auto_price_review_mode"], "subtract")
+        self.assertEqual(admin["auto_price_review_step"], "50")
+        self.assertEqual(admin["auto_price_review_min"], "50")
+        self.assertEqual(admin["auto_price_review_max"], "200")
+        self.assertEqual(admin["auto_price_review_floor_min"], "1800")
+        self.assertEqual(admin["auto_price_review_floor_max"], "1950")
+        admin_site = self.client.get("/api/admin/site-settings", headers=self.auth(token)).get_json()["settings"]
+        self.assertEqual(admin_site["auto_price_review_enabled"], "0")
+        self.assertEqual(admin_site["website_theme"], "default")
+
+        saved = self._enable_auto_price_review(
+            token,
+            auto_price_review_mode="add",
+            auto_price_review_step="100",
+            auto_price_review_min="100",
+            auto_price_review_max="300",
+        )
+        self.assertEqual(saved["auto_price_review_enabled"], "1")
+        self.assertEqual(saved["auto_price_review_mode"], "add")
+        self.assertEqual(saved["auto_price_review_step"], "100")
+        self.assertEqual(saved["auto_price_review_min"], "100")
+        self.assertEqual(saved["auto_price_review_max"], "300")
+        reread = self.client.get("/api/admin/settings", headers=self.auth(token)).get_json()["settings"]
+        self.assertEqual(reread["auto_price_review_mode"], "add")
+        self.assertEqual(reread["auto_price_review_max"], "300")
+
+        via_admin_settings = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"auto_price_review_enabled": False, "auto_price_review_mode": "subtract"},
+        )
+        self.assertEqual(via_admin_settings.status_code, 200, via_admin_settings.get_json())
+        self.assertEqual(via_admin_settings.get_json()["settings"]["auto_price_review_enabled"], "0")
+        self.assertEqual(via_admin_settings.get_json()["settings"]["auto_price_review_mode"], "subtract")
+        self.assertEqual(via_admin_settings.get_json()["settings"]["auto_price_review_step"], "100")
+
+        invalid_mode = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"auto_price_review_mode": "multiply"},
+        )
+        self.assertEqual(invalid_mode.status_code, 400)
+        self.assertIn("auto_price_review_mode", invalid_mode.get_json()["error"])
+
+        invalid_step = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"auto_price_review_step": 25},
+        )
+        self.assertEqual(invalid_step.status_code, 400)
+        self.assertIn("auto_price_review_step", invalid_step.get_json()["error"])
+
+        invalid_range = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"auto_price_review_min": 400, "auto_price_review_max": 200},
+        )
+        self.assertEqual(invalid_range.status_code, 400)
+        self.assertIn("auto_price_review_max", invalid_range.get_json()["error"])
+
+        unaligned = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"auto_price_review_step": 100, "auto_price_review_min": 50, "auto_price_review_max": 200},
+        )
+        self.assertEqual(unaligned.status_code, 400)
+
+        still = self.client.get("/api/admin/settings", headers=self.auth(token)).get_json()["settings"]
+        self.assertEqual(still["auto_price_review_step"], "100")
+        self.assertEqual(still["auto_price_review_min"], "100")
+        self.assertEqual(still["auto_price_review_max"], "300")
+
+    def test_auto_price_review_random_amounts_are_clean_steps(self):
+        self.assertEqual(auto_price_review_amounts(50, 50, 200), [50, 100, 150, 200])
+        self.assertEqual(auto_price_review_amounts(100, 100, 300), [100, 200, 300])
+        seen_fifty = set()
+        seen_hundred = set()
+        for _ in range(250):
+            fifty = pick_auto_price_review_amount(50, 50, 200)
+            hundred = pick_auto_price_review_amount(100, 100, 400)
+            self.assertIn(fifty, {50, 100, 150, 200})
+            self.assertEqual(fifty % 50, 0)
+            self.assertGreaterEqual(fifty, 50)
+            self.assertLessEqual(fifty, 200)
+            self.assertIn(hundred, {100, 200, 300, 400})
+            self.assertEqual(hundred % 100, 0)
+            seen_fifty.add(fifty)
+            seen_hundred.add(hundred)
+        self.assertGreaterEqual(len(seen_fifty), 2)
+        self.assertGreaterEqual(len(seen_hundred), 2)
+
+        skipped = apply_auto_price_review(2400, {"auto_price_review_enabled": "0"})
+        self.assertIsNone(skipped)
+        with patch("price_review.random.choice", return_value=150):
+            subtracted = apply_auto_price_review(
+                2400,
+                {
+                    "auto_price_review_enabled": "1",
+                    "auto_price_review_mode": "subtract",
+                    "auto_price_review_step": "50",
+                    "auto_price_review_min": "50",
+                    "auto_price_review_max": "200",
+                },
+            )
+        self.assertEqual(subtracted["rent_price"], 2250)
+        self.assertEqual(subtracted["price_review_adjustment"], -150)
+        floored = apply_auto_price_review(
+            80,
+            {
+                "auto_price_review_enabled": "1",
+                "auto_price_review_mode": "subtract",
+                "auto_price_review_step": "50",
+                "auto_price_review_min": "50",
+                "auto_price_review_max": "50",
+            },
+        )
+        self.assertIn(floored["rent_price"], {1800, 1850, 1900, 1950})
+        self.assertEqual(floored["price_review_base_rent"], 80)
+        self.assertEqual(floored["price_review_adjustment"], floored["rent_price"] - 80)
+        tiny = apply_auto_price_review(
+            40,
+            {
+                "auto_price_review_enabled": "1",
+                "auto_price_review_mode": "subtract",
+                "auto_price_review_step": "50",
+                "auto_price_review_min": "50",
+                "auto_price_review_max": "50",
+            },
+        )
+        self.assertIn(tiny["rent_price"], {1800, 1850, 1900, 1950})
+        self.assertGreater(tiny["rent_price"], 0)
+
+    def test_auto_price_review_applies_once_on_create_import_and_lookup(self):
+        token = self.login()
+        self._enable_auto_price_review(token)
+
+        with patch("price_review.random.choice", return_value=150):
+            created = self.client.post(
+                "/api/admin/houses",
+                headers=self.auth(token),
+                json={
+                    "title": "Reviewed bungalow",
+                    "address": "10 Review St",
+                    "city": "Oakland",
+                    "rent_price": 2400,
+                    "status": "pending",
+                    "rent_comparisons": [{"source": "Zillow", "price": 2500}],
+                },
+            )
+        self.assertEqual(created.status_code, 201, created.get_json())
+        house = created.get_json()["house"]
+        self.assertEqual(house["rent_price"], 2250)
+        self.assertEqual(house["price_review_base_rent"], 2400)
+        self.assertEqual(house["price_review_adjustment"], -150)
+        self.assertTrue(house["price_review_applied"])
+        self.assertEqual(house["rent_comparisons"], [{"source": "Zillow", "price": 2500}])
+        house_id = house["id"]
+
+        edited = self.client.put(
+            f"/api/admin/houses/{house_id}",
+            headers=self.auth(token),
+            json={"rent_price": 2300},
+        )
+        self.assertEqual(edited.status_code, 200, edited.get_json())
+        self.assertEqual(edited.get_json()["house"]["rent_price"], 2300)
+        self.assertEqual(edited.get_json()["house"]["price_review_base_rent"], 2400)
+        self.assertEqual(edited.get_json()["house"]["price_review_adjustment"], -150)
+
+        approved = self.client.post(
+            f"/api/admin/houses/{house_id}/approve",
+            headers=self.auth(token),
+            json={"publish": True},
+        )
+        self.assertEqual(approved.status_code, 200, approved.get_json())
+        public_house = self.client.get(f"/api/houses/{house_id}").get_json()["house"]
+        self.assertEqual(public_house["rent_price"], 2300)
+        self.assertNotIn("price_review_adjustment", public_house)
+        self.assertEqual(public_house["rent_comparisons"], [{"source": "Zillow", "price": 2500}])
+
+        report = self._report([
+            self._report_property(
+                1,
+                "20 Import Ave, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$3,600",
+                extras={"OTHER_SITE_RENT_PRICES": "Zillow: $3,450/mo | Apartments.com: $3,400/mo"},
+            )
+        ])
+        with patch("price_review.random.choice", return_value=100):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        imported_house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(imported_house["price_review_base_rent"], 3600)
+        self.assertEqual(imported_house["rent_price"], 3500)
+        self.assertEqual(imported_house["deposit"], 3500)
+        self.assertEqual(imported_house["price_review_adjustment"], -100)
+        self.assertEqual([item["price"] for item in imported_house["rent_comparisons"]], [3450, 3400])
+
+        lookup_report = self._report([
+            self._report_property(
+                1,
+                "30 Lookup Ln, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$2,800",
+                extras={"OTHER_SITE_RENT_PRICES": "Redfin: $2,700/mo | Zillow: $2,750/mo"},
+            )
+        ])
+
+        def fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "generativelanguage.googleapis.com" in url:
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {"parts": [{"text": lookup_report}]},
+                            }
+                        ]
+                    }
+                )
+            raise OSError("blocked")
+
+        with patch("app.urlopen", side_effect=fake_urlopen), patch("price_review.random.choice", return_value=50):
+            lookup = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "30 Lookup Ln, Sacramento, CA"},
+            )
+        self.assertEqual(lookup.status_code, 201, lookup.get_json())
+        lookup_house = lookup.get_json()["house"]
+        self.assertEqual(lookup_house["price_review_base_rent"], 2800)
+        self.assertEqual(lookup_house["rent_price"], 2750)
+        self.assertEqual(lookup_house["deposit"], 2750)
+        self.assertEqual(lookup_house["price_review_adjustment"], -50)
+        self.assertEqual([item["price"] for item in lookup_house["rent_comparisons"]], [2700, 2750])
+
+        with patch("price_review.random.choice", side_effect=[50, 1850]):
+            small = self.client.post(
+                "/api/admin/houses",
+                headers=self.auth(token),
+                json={"title": "Small rent", "address": "50 Floor St", "city": "Fresno", "rent_price": 40, "status": "pending"},
+            )
+        self.assertEqual(small.status_code, 201, small.get_json())
+        self.assertEqual(small.get_json()["house"]["rent_price"], 1850)
+        self.assertEqual(small.get_json()["house"]["deposit"], 1850)
+        self.assertEqual(small.get_json()["house"]["price_review_base_rent"], 40)
+        self.assertEqual(small.get_json()["house"]["price_review_adjustment"], 1810)
+
+        self._enable_auto_price_review(token, auto_price_review_mode="add", auto_price_review_min="100", auto_price_review_max="100")
+        with patch("price_review.random.choice", return_value=100):
+            added = self.client.post(
+                "/api/admin/houses",
+                headers=self.auth(token),
+                json={"title": "Added rent", "address": "40 Add St", "city": "San Jose", "rent_price": 2200, "status": "pending"},
+            )
+        self.assertEqual(added.status_code, 201, added.get_json())
+        added_house = added.get_json()["house"]
+        self.assertEqual(added_house["rent_price"], 2300)
+        self.assertEqual(added_house["price_review_adjustment"], 100)
+        self.assertEqual(added_house["price_review_base_rent"], 2200)
+
+        disabled = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"auto_price_review_enabled": "0"},
+        )
+        self.assertEqual(disabled.status_code, 200)
+        unchanged = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Unchanged rent", "address": "60 Keep St", "city": "Napa", "rent_price": 2400, "status": "pending"},
+        )
+        self.assertEqual(unchanged.status_code, 201, unchanged.get_json())
+        unchanged_house = unchanged.get_json()["house"]
+        self.assertEqual(unchanged_house["rent_price"], 2400)
+        self.assertIsNone(unchanged_house["price_review_adjustment"])
+        self.assertFalse(unchanged_house["price_review_applied"])
+
+        pending_ids = [
+            imported_house["id"],
+            lookup_house["id"],
+            added_house["id"],
+        ]
+        bulk = self.client.post(
+            "/api/admin/houses/bulk-approve",
+            headers=self.auth(token),
+            json={"ids": pending_ids, "publish": False},
+        )
+        self.assertEqual(bulk.status_code, 200, bulk.get_json())
+        after_bulk = self.client.get(f"/api/admin/houses/{imported_house['id']}", headers=self.auth(token)).get_json()["house"]
+        self.assertEqual(after_bulk["rent_price"], 3500)
+        self.assertEqual(after_bulk["price_review_adjustment"], -100)
+
+    def test_duplicate_address_normalization_and_checker(self):
+        self.assertEqual(
+            normalize_address_text("  123  Main Street, Oakland, CA. "),
+            "123 main st oakland ca",
+        )
+        self.assertEqual(normalize_address_text("88 Willow Ave."), normalize_address_text("88 willow avenue"))
+        self.assertTrue(
+            fingerprints_match(
+                house_fingerprint({"address": "123 Main Street", "city": "Oakland", "zip_code": "94611"}),
+                house_fingerprint({"address": "123  main st.", "city": "Oakland", "zip_code": "94611"}),
+            )
+        )
+        self.assertTrue(
+            fingerprints_match(
+                house_fingerprint({"address": "50 Oak Road, San Jose, CA 95112"}),
+                house_fingerprint({"address": "50 Oak Rd", "city": "San Jose", "zip_code": "95112"}),
+            )
+        )
+        self.assertFalse(
+            fingerprints_match(
+                house_fingerprint({"address": "50 Oak Rd", "city": "San Jose"}),
+                house_fingerprint({"address": "50 Oak Rd", "city": "Oakland"}),
+            )
+        )
+
+        denied = self.client.get("/api/admin/houses/check-duplicate?address=123%20Main%20St")
+        self.assertEqual(denied.status_code, 401)
+        denied_public = self.client.post("/api/houses/check-duplicate", json={"address": "123 Main St"})
+        self.assertEqual(denied_public.status_code, 401)
+
+        token = self.login()
+        listed = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Listed willow",
+                "address": "88 Willow Street",
+                "city": "San Jose",
+                "zip_code": "95112",
+                "status": "delisted",
+            },
+        )
+        self.assertEqual(listed.status_code, 201, listed.get_json())
+        listed_id = listed.get_json()["house"]["id"]
+        pending = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Pending oak",
+                "address": "50 Oak Rd",
+                "city": "San Jose",
+                "zip_code": "95112",
+                "status": "pending",
+            },
+        )
+        self.assertEqual(pending.status_code, 201, pending.get_json())
+
+        house_list = self.client.get(
+            "/api/admin/houses/check-duplicate?address=88%20willow%20st.%2C%20San%20Jose%2C%20CA%2095112",
+            headers=self.auth(token),
+        )
+        self.assertEqual(house_list.status_code, 200, house_list.get_json())
+        house_list_data = house_list.get_json()
+        self.assertTrue(house_list_data["is_duplicate"])
+        self.assertEqual(house_list_data["matches"][0]["id"], listed_id)
+        self.assertEqual(house_list_data["matches"][0]["list_name"], "House List")
+        self.assertIn("House List", house_list_data["duplicate_warning"])
+        self.assertIn("already exists in the House List", house_list_data["duplicate_warning"])
+
+        review_list = self.client.post(
+            "/api/houses/check-duplicate",
+            headers=self.auth(token),
+            json={"address": "50 Oak Road, San Jose, CA"},
+        )
+        self.assertEqual(review_list.status_code, 200, review_list.get_json())
+        review_data = review_list.get_json()
+        self.assertTrue(review_data["is_duplicate"])
+        self.assertEqual(review_data["matches"][0]["list_name"], "Review List")
+        self.assertIn("Review List", review_data["duplicate_warning"])
+
+        missing = self.client.post(
+            "/api/admin/houses/check-duplicate",
+            headers=self.auth(token),
+            json={"address": "999 Unique Blvd, Fresno, CA"},
+        )
+        self.assertEqual(missing.status_code, 200, missing.get_json())
+        self.assertFalse(missing.get_json()["is_duplicate"])
+        self.assertEqual(missing.get_json()["matches"], [])
+
+        batch = self.client.post(
+            "/api/admin/houses/check-duplicate",
+            headers=self.auth(token),
+            json={"addresses": ["88 Willow St", "12 New Ct, Napa, CA", "12 New Court, Napa, CA"]},
+        )
+        self.assertEqual(batch.status_code, 200, batch.get_json())
+        batch_data = batch.get_json()
+        self.assertTrue(batch_data["is_duplicate"])
+        self.assertTrue(batch_data["results"][0]["is_duplicate"])
+        self.assertEqual(batch_data["results"][0]["matches"][0]["list_name"], "House List")
+        self.assertFalse(batch_data["results"][1]["is_duplicate"])
+        self.assertTrue(batch_data["results"][2]["is_duplicate"])
+        self.assertEqual(batch_data["results"][2]["matches"][0]["list_name"], "this batch")
+        self.assertIn("this batch", batch_data["results"][2]["duplicate_warning"])
+
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Duplicate willow",
+                "address": "88 Willow St.",
+                "city": "San Jose",
+                "zip_code": "95112",
+                "status": "pending",
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.get_json())
+        self.assertTrue(created.get_json()["is_duplicate"])
+        self.assertEqual(created.get_json()["matches"][0]["list_name"], "House List")
+        pending_dup = self.client.get(
+            "/api/admin/houses/" + created.get_json()["house"]["id"],
+            headers=self.auth(token),
+        ).get_json()["house"]
+        self.assertTrue(pending_dup["is_duplicate"])
+        self.assertIn("House List", pending_dup["duplicate_lists"])
+
+        report = self._report([
+            self._report_property(1, "50 Oak Road, San Jose, CA", "San Jose", "95112"),
+            self._report_property(2, "50 Oak Rd, San Jose, CA", "San Jose", "95112"),
+        ])
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": report, "status": "pending"},
+        )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        imported_data = imported.get_json()
+        self.assertTrue(imported_data["is_duplicate"])
+        self.assertTrue(imported_data["created"][0]["is_duplicate"])
+        self.assertEqual(imported_data["created"][0]["matches"][0]["list_name"], "Review List")
+        self.assertTrue(imported_data["created"][1]["is_duplicate"])
+
+        lookup_report = self._report([
+            self._report_property(1, "88 Willow Street, San Jose, CA", "San Jose", "95112")
+        ])
+
+        def fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "generativelanguage.googleapis.com" in url:
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {"parts": [{"text": lookup_report}]},
+                            }
+                        ]
+                    }
+                )
+            raise OSError("blocked")
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            lookup = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "88 Willow Street, San Jose, CA"},
+            )
+        self.assertEqual(lookup.status_code, 201, lookup.get_json())
+        self.assertTrue(lookup.get_json()["is_duplicate"])
+        self.assertEqual(lookup.get_json()["matches"][0]["list_name"], "House List")
+        self.assertIn("House List", lookup.get_json()["duplicate_warning"])
+
+    def test_clean_share_urls_never_include_html(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Clean URL home", "address": "1 Clean St", "city": "Napa", "rent_price": 2100, "status": "delisted"},
+        )
+        house_id = created.get_json()["house"]["id"]
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+        page = self.client.get("/share/" + house_id + "?site=https://quantumprotect.github.io/openporch-homes/index.html")
+        html = page.get_data(as_text=True)
+        self.assertIn("https://quantumprotect.github.io/openporch-homes/?house=" + house_id, html)
+        self.assertNotIn("index.html", html)
+        self.assertNotIn("admin.html", html)
+
+    def test_prompt_asks_for_official_rent_not_lowest_source(self):
+        token = self.login()
+        template = self.client.get("/api/admin/ai-prompt", headers=self.auth(token)).get_json()
+        prompt = (template.get("template") or template.get("prompt") or "").lower()
+        self.assertIn("official rent price", prompt)
+        self.assertIn("typically this is zillow", prompt)
+        self.assertIn("redfin", prompt)
+        self.assertIn("rent.com", prompt)
+        self.assertIn("primary/top real estate website", prompt)
+        self.assertIn("other_site_rent_prices", prompt)
+        self.assertNotIn("lowest verified monthly rent", prompt)
+        self.assertNotIn("lowest source rent is official", prompt)
+        self.assertNotIn("must be the lowest", prompt)
+        self.assertIn("accurate image urls are a top priority", prompt)
+        self.assertIn("never invent, guess, truncate", prompt)
+        self.assertIn("single-source photos only", prompt)
+        self.assertIn("prefer zillow first, then redfin, then rent.com", prompt)
+        self.assertIn("never mix photo links from different websites", prompt)
+        self.assertIn("if the lease term is not listed on the source", prompt)
+        self.assertIn("1 year", prompt)
+
+    def test_auto_price_review_floor_settings_and_fallback(self):
+        token = self.login()
+        admin = self.client.get("/api/admin/settings", headers=self.auth(token)).get_json()["settings"]
+        self.assertEqual(admin["auto_price_review_floor_min"], "1800")
+        self.assertEqual(admin["auto_price_review_floor_max"], "1950")
+        self.assertEqual(auto_price_review_floor_amounts(50, 1800, 1950), [1800, 1850, 1900, 1950])
+        self.assertEqual(auto_price_review_floor_amounts(100, 1800, 1950), [1800, 1900])
+
+        saved = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"auto_price_review_floor_min": 2000, "auto_price_review_floor_max": 2200},
+        )
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        self.assertEqual(saved.get_json()["settings"]["auto_price_review_floor_min"], "2000")
+        self.assertEqual(saved.get_json()["settings"]["auto_price_review_floor_max"], "2200")
+
+        invalid_low = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"auto_price_review_floor_min": 40, "auto_price_review_floor_max": 1950},
+        )
+        self.assertEqual(invalid_low.status_code, 400)
+        self.assertIn("auto_price_review_floor_min", invalid_low.get_json()["error"])
+
+        invalid_range = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"auto_price_review_floor_min": 2200, "auto_price_review_floor_max": 2000},
+        )
+        self.assertEqual(invalid_range.status_code, 400)
+        self.assertIn("auto_price_review_floor_max", invalid_range.get_json()["error"])
+
+        no_multiple = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={
+                "auto_price_review_step": 100,
+                "auto_price_review_min": 100,
+                "auto_price_review_max": 200,
+                "auto_price_review_floor_min": 1810,
+                "auto_price_review_floor_max": 1890,
+            },
+        )
+        self.assertEqual(no_multiple.status_code, 400)
+
+        still = self.client.get("/api/admin/settings", headers=self.auth(token)).get_json()["settings"]
+        self.assertEqual(still["auto_price_review_floor_min"], "2000")
+        self.assertEqual(still["auto_price_review_floor_max"], "2200")
+
+        self._enable_auto_price_review(
+            token,
+            auto_price_review_floor_min="1800",
+            auto_price_review_floor_max="1950",
+        )
+        seen = set()
+        for _ in range(80):
+            reviewed = apply_auto_price_review(
+                1700,
+                {
+                    "auto_price_review_enabled": "1",
+                    "auto_price_review_mode": "subtract",
+                    "auto_price_review_step": "50",
+                    "auto_price_review_min": "50",
+                    "auto_price_review_max": "200",
+                    "auto_price_review_floor_min": "1800",
+                    "auto_price_review_floor_max": "1950",
+                },
+            )
+            self.assertIn(reviewed["rent_price"], {1800, 1850, 1900, 1950})
+            self.assertEqual(reviewed["rent_price"] % 50, 0)
+            self.assertEqual(reviewed["price_review_base_rent"], 1700)
+            self.assertEqual(reviewed["price_review_adjustment"], reviewed["rent_price"] - 1700)
+            seen.add(reviewed["rent_price"])
+        self.assertGreaterEqual(len(seen), 2)
+
+        seen_hundred = set()
+        for _ in range(40):
+            picked = pick_auto_price_review_floor_amount(100, 1800, 1950)
+            self.assertIn(picked, {1800, 1900})
+            seen_hundred.add(picked)
+        self.assertGreaterEqual(len(seen_hundred), 1)
+
+        custom_seen = set()
+        for _ in range(80):
+            reviewed = apply_auto_price_review(
+                1900,
+                {
+                    "auto_price_review_enabled": "1",
+                    "auto_price_review_mode": "subtract",
+                    "auto_price_review_step": "50",
+                    "auto_price_review_min": "50",
+                    "auto_price_review_max": "200",
+                    "auto_price_review_floor_min": "2000",
+                    "auto_price_review_floor_max": "2200",
+                },
+            )
+            self.assertIn(reviewed["rent_price"], {2000, 2050, 2100, 2150, 2200})
+            custom_seen.add(reviewed["rent_price"])
+        self.assertGreaterEqual(len(custom_seen), 2)
+
+        kept = apply_auto_price_review(
+            2400,
+            {
+                "auto_price_review_enabled": "1",
+                "auto_price_review_mode": "subtract",
+                "auto_price_review_step": "50",
+                "auto_price_review_min": "50",
+                "auto_price_review_max": "50",
+                "auto_price_review_floor_min": "1800",
+                "auto_price_review_floor_max": "1950",
+            },
+        )
+        self.assertEqual(kept["rent_price"], 2350)
+
+    def test_deposit_matches_final_rent_on_create_lookup_and_import(self):
+        token = self.login()
+        manual = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Manual deposit match",
+                "address": "11 Deposit St",
+                "city": "Oakland",
+                "rent_price": 2400,
+                "deposit": 900,
+                "status": "pending",
+            },
+        )
+        self.assertEqual(manual.status_code, 201, manual.get_json())
+        self.assertEqual(manual.get_json()["house"]["rent_price"], 2400)
+        self.assertEqual(manual.get_json()["house"]["deposit"], 2400)
+        edited = self.client.put(
+            f"/api/admin/houses/{manual.get_json()['house']['id']}",
+            headers=self.auth(token),
+            json={"deposit": 1200},
+        )
+        self.assertEqual(edited.status_code, 200, edited.get_json())
+        self.assertEqual(edited.get_json()["house"]["deposit"], 1200)
+        self.assertEqual(edited.get_json()["house"]["rent_price"], 2400)
+
+        report = self._report([
+            self._report_property(
+                1,
+                "12 Import Deposit Ave, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$2,650",
+                extras={"SECURITY_DEPOSIT_USD": "$1,000"},
+            )
+        ])
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": report, "status": "pending"},
+        )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        imported_house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(imported_house["rent_price"], 2650)
+        self.assertEqual(imported_house["deposit"], 2650)
+
+        lookup_report = self._report([
+            self._report_property(
+                1,
+                "13 Lookup Deposit Ln, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$2,900",
+                extras={"SECURITY_DEPOSIT_USD": "$500"},
+            )
+        ])
+
+        def fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "generativelanguage.googleapis.com" in url:
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {"parts": [{"text": lookup_report}]},
+                            }
+                        ]
+                    }
+                )
+            raise OSError("blocked")
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            lookup = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "13 Lookup Deposit Ln, Sacramento, CA"},
+            )
+        self.assertEqual(lookup.status_code, 201, lookup.get_json())
+        self.assertEqual(lookup.get_json()["house"]["rent_price"], 2900)
+        self.assertEqual(lookup.get_json()["house"]["deposit"], 2900)
+
+        self._enable_auto_price_review(token)
+        with patch("price_review.random.choice", return_value=100):
+            reviewed = self.client.post(
+                "/api/admin/houses",
+                headers=self.auth(token),
+                json={
+                    "title": "Reviewed deposit match",
+                    "address": "14 Review Deposit St",
+                    "city": "San Jose",
+                    "rent_price": 2400,
+                    "deposit": 100,
+                    "status": "pending",
+                },
+            )
+        self.assertEqual(reviewed.status_code, 201, reviewed.get_json())
+        self.assertEqual(reviewed.get_json()["house"]["rent_price"], 2300)
+        self.assertEqual(reviewed.get_json()["house"]["deposit"], 2300)
+
+        with patch("price_review.random.choice", side_effect=[50, 1900]):
+            floored = self.client.post(
+                "/api/admin/houses",
+                headers=self.auth(token),
+                json={
+                    "title": "Floored deposit match",
+                    "address": "15 Floor Deposit St",
+                    "city": "Fresno",
+                    "rent_price": 1700,
+                    "deposit": 200,
+                    "status": "pending",
+                },
+            )
+        self.assertEqual(floored.status_code, 201, floored.get_json())
+        self.assertEqual(floored.get_json()["house"]["rent_price"], 1900)
+        self.assertEqual(floored.get_json()["house"]["deposit"], 1900)
+        self.assertEqual(floored.get_json()["house"]["price_review_base_rent"], 1700)
+
+    def test_single_source_image_filter_prefers_zillow_then_redfin_then_rent(self):
+        mixed = [
+            "https://ssl.cdn-redfin.com/photo/1.jpg",
+            "https://photos.zillowstatic.com/fp/aaa-p_e.jpg",
+            "https://ap.rdcpix.com/realtor1.jpg",
+            "https://photos.zillowstatic.com/fp/bbb-p_e.jpg",
+            "https://ssl.cdn-redfin.com/photo/2.jpg",
+            "https://cdngeneral.rentcafe.com/dmg/photo1.jpg",
+        ]
+        self.assertEqual(
+            select_single_source_image_urls(mixed),
+            [
+                "https://photos.zillowstatic.com/fp/aaa-p_e.jpg",
+                "https://photos.zillowstatic.com/fp/bbb-p_e.jpg",
+            ],
+        )
+        redfin_and_others = [
+            "https://ap.rdcpix.com/realtor1.jpg",
+            "https://ssl.cdn-redfin.com/photo/1.jpg",
+            "https://images1.forrent.com/i2/photo1.jpg",
+            "https://ap.rdcpix.com/realtor2.jpg",
+            "https://ssl.cdn-redfin.com/photo/2.jpg",
+            "https://ssl.cdn-redfin.com/photo/3.jpg",
+        ]
+        self.assertEqual(
+            select_single_source_image_urls(redfin_and_others),
+            [
+                "https://ssl.cdn-redfin.com/photo/1.jpg",
+                "https://ssl.cdn-redfin.com/photo/2.jpg",
+                "https://ssl.cdn-redfin.com/photo/3.jpg",
+            ],
+        )
+        rent_and_others = [
+            "https://ap.rdcpix.com/realtor1.jpg",
+            "https://www.rent.com/blog/photo.jpg",
+            "https://ap.rdcpix.com/realtor2.jpg",
+            "https://resource.rentcafe.com/image/upload/photo2.jpg",
+            "https://images1.forrent.com/i2/photo3.jpg",
+            "https://cdn.rentpath.com/photos/photo4.jpg",
+        ]
+        self.assertEqual(
+            select_single_source_image_urls(rent_and_others),
+            [
+                "https://www.rent.com/blog/photo.jpg",
+                "https://resource.rentcafe.com/image/upload/photo2.jpg",
+                "https://images1.forrent.com/i2/photo3.jpg",
+                "https://cdn.rentpath.com/photos/photo4.jpg",
+            ],
+        )
+        largest = [
+            "https://images.example.com/a.jpg",
+            "https://cdn.othersite.com/1.jpg",
+            "https://cdn.othersite.com/2.jpg",
+            "https://cdn.othersite.com/3.jpg",
+            "https://images.example.com/b.jpg",
+        ]
+        self.assertEqual(
+            select_single_source_image_urls(largest),
+            [
+                "https://cdn.othersite.com/1.jpg",
+                "https://cdn.othersite.com/2.jpg",
+                "https://cdn.othersite.com/3.jpg",
+            ],
+        )
+
+    def test_import_and_lookup_download_full_single_source_gallery_before_review(self):
+        token = self.login()
+        zillow_urls = [f"https://photos.zillowstatic.com/fp/house-{index}-p_e.jpg" for index in range(1, 13)]
+        redfin_urls = [f"https://ssl.cdn-redfin.com/photo/{index}.jpg" for index in range(1, 4)]
+        report = self._report([
+            self._report_property(
+                1,
+                "77 Gallery St, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                extras={
+                    "PRIMARY_IMAGE_URL": zillow_urls[0],
+                    "ALL_IMAGE_URLS": " | ".join(zillow_urls + redfin_urls),
+                },
+            )
+        ])
+        seen = []
+
+        def fake_ok(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            headers = {key.lower(): value for key, value in req.headers.items()}
+            self.assertIn("mozilla", (headers.get("user-agent") or "").lower())
+            self.assertIn("image/", headers.get("accept") or "")
+            if "zillowstatic.com" in url:
+                self.assertEqual(headers.get("referer"), "https://www.zillow.com/")
+                seen.append(url)
+                return FakeResponse(TINY_PNG, content_type="image/png")
+            raise OSError("blocked mixed-source image")
+
+        with patch("app.urlopen", side_effect=fake_ok):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        payload = imported.get_json()["created"][0]
+        house = payload["house"]
+        self.assertEqual(house["status"], "pending")
+        self.assertEqual(house["photo_urls"], zillow_urls)
+        self.assertEqual(payload["photos_downloaded"], 12)
+        self.assertEqual(len(house["photos"]), 12)
+        self.assertFalse(payload["no_images_found"])
+        self.assertEqual(seen, zillow_urls)
+        pending = self.client.get("/api/admin/houses?status=pending", headers=self.auth(token)).get_json()["houses"]
+        queued = next(item for item in pending if item["id"] == house["id"])
+        self.assertEqual(len(queued["photos"]), 12)
+
+        lookup_report = self._report([
+            self._report_property(
+                1,
+                "78 Lookup Gallery St, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                extras={
+                    "PRIMARY_IMAGE_URL": redfin_urls[0],
+                    "ALL_IMAGE_URLS": " | ".join(redfin_urls),
+                },
+            )
+        ])
+        lookup_seen = []
+
+        def fake_lookup(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "generativelanguage.googleapis.com" in url:
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {"parts": [{"text": lookup_report}]},
+                            }
+                        ]
+                    }
+                )
+            headers = {key.lower(): value for key, value in req.headers.items()}
+            self.assertEqual(headers.get("referer"), "https://www.redfin.com/")
+            lookup_seen.append(url)
+            return FakeResponse(TINY_PNG, content_type="image/png")
+
+        with patch("app.urlopen", side_effect=fake_lookup):
+            lookup = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "78 Lookup Gallery St, Sacramento, CA"},
+            )
+        self.assertEqual(lookup.status_code, 201, lookup.get_json())
+        lookup_house = lookup.get_json()["house"]
+        self.assertEqual(lookup_house["status"], "pending")
+        self.assertEqual(lookup_house["photo_urls"], redfin_urls)
+        self.assertEqual(lookup.get_json()["photos_downloaded"], 3)
+        self.assertEqual(len(lookup_house["photos"]), 3)
+        self.assertEqual(lookup_seen, redfin_urls)
+
+        rent_urls = [
+            "https://cdngeneral.rentcafe.com/dmg/house-a.jpg",
+            "https://images1.forrent.com/i2/house-b.jpg",
+        ]
+        rent_report = self._report([
+            self._report_property(
+                1,
+                "79 Rent Gallery St, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                extras={
+                    "PRIMARY_IMAGE_URL": rent_urls[0],
+                    "ALL_IMAGE_URLS": " | ".join(rent_urls + ["https://ap.rdcpix.com/realtor-extra.jpg"]),
+                },
+            )
+        ])
+        rent_seen = []
+
+        def fake_rent(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            headers = {key.lower(): value for key, value in req.headers.items()}
+            self.assertEqual(headers.get("referer"), "https://www.rent.com/")
+            rent_seen.append(url)
+            return FakeResponse(TINY_PNG, content_type="image/png")
+
+        with patch("app.urlopen", side_effect=fake_rent):
+            rent_imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": rent_report, "status": "pending"},
+            )
+        self.assertEqual(rent_imported.status_code, 201, rent_imported.get_json())
+        rent_house = rent_imported.get_json()["created"][0]["house"]
+        self.assertEqual(rent_house["photo_urls"], rent_urls)
+        self.assertEqual(rent_imported.get_json()["created"][0]["photos_downloaded"], 2)
+        self.assertEqual(rent_seen, rent_urls)
+
+    def test_blank_lease_term_defaults_to_one_year(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Lease default", "address": "1 Lease St", "city": "Napa", "rent_price": 2100, "lease_term": "", "status": "pending"},
+        )
+        self.assertEqual(created.status_code, 201, created.get_json())
+        self.assertEqual(created.get_json()["house"]["lease_term"], "1 year")
+
+        report = self._report([
+            self._report_property(
+                1,
+                "2 Lease Ave, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                extras={"LEASE_DURATION_OPTIONS": "N/A"},
+            )
+        ])
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": report, "status": "pending"},
+        )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        self.assertEqual(imported.get_json()["created"][0]["house"]["lease_term"], "1 year")
+
+        kept = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Custom lease", "address": "3 Lease St", "city": "Napa", "rent_price": 2100, "lease_term": "Month-to-month", "status": "pending"},
+        )
+        self.assertEqual(kept.status_code, 201, kept.get_json())
+        self.assertEqual(kept.get_json()["house"]["lease_term"], "Month-to-month")
 
 
 if __name__ == "__main__":

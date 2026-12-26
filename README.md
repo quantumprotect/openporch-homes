@@ -3,7 +3,7 @@
 California residential rental listings site with a zero-build HTML/CSS/JS frontend and a portable Flask + SQLite backend.
 
 - Public site: https://quantumprotect.github.io/openporch-homes/
-- Admin dashboard: `admin.html`
+- Admin dashboard: `/admin/` (GitHub Pages also accepts `/admin`)
 - API config: `config.js`
 - Backend: `backend/`
 
@@ -19,7 +19,7 @@ On localhost, `config.js` points the site at `http://127.0.0.1:5010`. For produc
 
 House and neighborhood photography in `site-design.json` is for site design only. Live rental listings come from the Flask API after an admin publishes them. If no live homes match an area or filter, the homepage shows a warm empty state.
 
-The public homepage no longer links to Admin. Open `admin.html` directly. The rental application form opens from the homepage CTA instead of sitting expanded on the page. Admins can redesign that form in **Application Form Builder**, then review, PDF-download, or ZIP-export saved applications.
+The public homepage no longer links to Admin. Open `/admin/` directly. The rental application form opens from the homepage CTA instead of sitting expanded on the page. Admins can redesign that form in **Application Form Builder**, then review, PDF-download, or ZIP-export saved applications.
 
 Admin → Site & Contact Settings includes **Gemini API Keys & Quota Fallback**, **Website Theme** (Default or Christmas), and an independent **Holiday Special Rental Offer** banner toggle. Lookups keep using the active Gemini key until it reaches quota, then automatically switch to the next key and stay on it. The Christmas theme restyles the public site and adds gentle snowfall; switching back to Default removes that styling. The holiday banner appears on the homepage and in Saved Houses while it is enabled.
 
