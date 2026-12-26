@@ -1,0 +1,54 @@
+# Openporch Homes API
+
+Flask + SQLite backend for the Openporch Homes GitHub Pages frontend. Uses Flask, flask-cors, and the Python standard library only.
+
+## Local run
+
+```bash
+cd backend
+cp .env.example .env
+# set ADMIN_PASSWORD, SECRET_KEY, and GEMINI_API_KEY in .env
+python3 -m pip install -r requirements.txt
+python3 app.py
+```
+
+The API listens on `http://127.0.0.1:5010` by default. Point the frontend `config.js` at that host while developing.
+
+SQLite lives in `DATA_DIR` (default `backend/data/pcr.db`). Uploaded photos live in `UPLOAD_DIR` (default `backend/uploads/`). Both paths are gitignored.
+
+## Tests
+
+```bash
+cd backend
+python3 -m pytest -q test_app.py
+```
+
+## VPS (gunicorn)
+
+```bash
+cd backend
+python3 -m pip install -r requirements.txt
+export ADMIN_PASSWORD='...'
+export SECRET_KEY='...'
+export GEMINI_API_KEY='...'
+export CORS_ORIGINS='https://quantumprotect.github.io,http://localhost:8000'
+gunicorn -w 2 -b 127.0.0.1:5010 wsgi:application
+```
+
+Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Keep `DATA_DIR` and `UPLOAD_DIR` on persistent disk.
+
+## PythonAnywhere
+
+1. Upload the `backend/` folder.
+2. Create a virtualenv and `pip install -r requirements.txt`.
+3. In the Web tab, set the WSGI file to import `application` from `wsgi.py` (add the backend directory to `sys.path` if needed).
+4. Set the same environment variables in the WSGI file or the PythonAnywhere environment UI. Do not commit `.env`.
+5. Reload the web app.
+6. Change the frontend `config.js` `API_BASE` to the PythonAnywhere URL.
+
+## Migration notes
+
+- Copy `data/pcr.db` and the `uploads/` directory with the app.
+- Keep `SECRET_KEY` stable so existing admin tokens remain valid until they expire.
+- Update `CORS_ORIGINS` to the GitHub Pages origin.
+- Update `config.js` if the API host changes.

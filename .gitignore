@@ -1,0 +1,27 @@
+# Secrets and local runtime
+.env
+backend/.env
+*.pem
+
+# SQLite and uploads
+backend/data/
+backend/uploads/
+data/
+uploads/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
