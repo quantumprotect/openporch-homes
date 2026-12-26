@@ -36,6 +36,7 @@
       <button class="tab" type="button" data-tab="pending">Pending Review <span class="badge" id="badge-pending" hidden>0</span></button>
       <button class="tab" type="button" data-tab="houses">Houses List</button>
       <button class="tab" type="button" data-tab="applications">Applications <span class="badge" id="badge-apps" hidden>0</span></button>
+      <button class="tab" type="button" data-tab="renters">Renters</button>
       <button class="tab" type="button" data-tab="chat">Agent Chat <span class="badge" id="badge-chat" hidden>0</span></button>
       <button class="tab" type="button" data-tab="settings">Site & Contact Settings</button>
       <div class="spacer"></div>
@@ -115,6 +116,12 @@
         <div class="app-list" id="app-list"></div>
       </section>
 
+      <section class="panel" id="panel-renters" hidden>
+        <h2>Renters</h2>
+        <p class="lead">Registered renter accounts, including verification status and desired move-in dates.</p>
+        <div class="app-list" id="renter-list"></div>
+      </section>
+
       <section class="panel" id="panel-chat" hidden>
         <h2>Agent chat</h2>
         <p class="lead">Replies reach applicants through the public chat widget.</p>
@@ -153,6 +160,44 @@
           </div>
           <button class="btn btn-primary" type="submit">Save settings</button>
           <p class="ok" id="settings-status" hidden>Settings saved.</p>
+        </form>
+
+        <form class="card" id="discord-form">
+          <h3>Discord Notifications</h3>
+          <p class="lead">Alerts go to the webhook below. Leave the URL blank to fall back to the DISCORD_WEBHOOK_URL environment variable.</p>
+          <label class="field"><span>Discord Webhook URL</span><input name="discord_webhook_url" type="url" placeholder="https://discord.com/api/webhooks/..." autocomplete="off"></label>
+          <div class="toggle-list">
+            <label><input type="checkbox" name="notify_visit" checked> Renter visits website</label>
+            <label><input type="checkbox" name="notify_house_view" checked> House address viewed</label>
+            <label><input type="checkbox" name="notify_phone_view" checked> Phone number viewed</label>
+            <label><input type="checkbox" name="notify_application" checked> Application submitted</label>
+            <label><input type="checkbox" name="notify_signup" checked> New renter registered</label>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" type="submit">Save Discord settings</button>
+            <button class="btn btn-secondary" type="button" id="test-discord">Send Test Notification</button>
+          </div>
+          <p class="ok" id="discord-status" hidden></p>
+          <p class="err" id="discord-error" hidden></p>
+        </form>
+
+        <form class="card" id="signup-mode-form">
+          <h3>Renter Signup Verification</h3>
+          <p class="lead">Choose how new renter accounts prove they are real.</p>
+          <label class="choice"><input type="radio" name="signup_verification_mode" value="email"> Email verification — 6-digit verification code emailed to renter</label>
+          <label class="choice"><input type="radio" name="signup_verification_mode" value="robot" checked> I'm not a robot (Captcha) — built-in Openporch Protect challenge</label>
+          <button class="btn btn-primary" type="submit">Save verification mode</button>
+          <p class="ok" id="signup-mode-status" hidden>Verification mode saved.</p>
+        </form>
+
+        <form class="card" id="password-form">
+          <h3>Change Admin Password</h3>
+          <label class="field"><span>Current Password</span><input name="current_password" type="password" autocomplete="current-password" required></label>
+          <label class="field"><span>New Password</span><input name="new_password" type="password" minlength="8" autocomplete="new-password" required></label>
+          <label class="field"><span>Confirm New Password</span><input name="confirm_password" type="password" minlength="8" autocomplete="new-password" required></label>
+          <button class="btn btn-primary" type="submit">Save password</button>
+          <p class="ok" id="password-status" hidden>Password updated.</p>
+          <p class="err" id="password-error" hidden></p>
         </form>
       </section>
     </main>

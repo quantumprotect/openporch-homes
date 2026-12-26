@@ -132,6 +132,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .muted { color: var(--muted); }
 .ok { color: var(--emerald); }
 .err { color: var(--coral); }
+.toggle-list, .choice { display: grid; gap: 8px; margin: 12px 0; }
+.toggle-list label, .choice { display: flex; gap: 8px; align-items: flex-start; }
+.choice { margin-bottom: 8px; }
+.panel h3 { margin: 0 0 8px; }
 
 .house-list, .app-list, .thread-list { display: grid; gap: 10px; }
 .item {

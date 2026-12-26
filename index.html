@@ -28,6 +28,11 @@
         <a href="#apply">Apply</a>
         <a href="#contact">Contact</a>
         <button class="linkish" type="button" id="saved-link">Saved <span id="saved-count">0</span></button>
+        <button class="btn btn-secondary" type="button" id="nav-auth">Sign In / Register</button>
+        <span class="renter-chip" id="renter-chip" hidden>
+          <strong id="renter-name"></strong>
+          <button class="linkish" type="button" id="nav-signout">Sign Out</button>
+        </span>
         <button class="btn btn-primary" type="button" id="nav-chat">Chat with an Agent</button>
       </nav>
     </div>
@@ -129,8 +134,8 @@
           <dl class="contact-list">
             <div><dt>Agent</dt><dd data-setting="agent_name">Openporch Homes</dd></div>
             <div><dt>Email</dt><dd><a data-setting-href="email" data-setting="email" href="mailto:hello@openporchhomes.com">hello@openporchhomes.com</a></dd></div>
-            <div><dt>Phone</dt><dd data-setting="phone">Available on request</dd></div>
-            <div><dt>Office</dt><dd data-setting="office_address">California</dd></div>
+            <div><dt>Phone</dt><dd><div class="phone-reveal" data-phone-house=""></div></dd></div>
+            <div><dt>Office</dt><dd data-setting="office_address">Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)</dd></div>
             <div><dt>Hours</dt><dd data-setting="hours">Monday–Saturday, 9:00 a.m. – 6:00 p.m. PT</dd></div>
           </dl>
         </div>
@@ -149,7 +154,8 @@
         <div data-setting="tagline">California rentals, listed with care.</div>
       </div>
       <div>
-        <div data-setting="office_address">California</div>
+        <div data-setting="office_address">Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)</div>
+        <div class="phone-reveal" data-phone-house=""></div>
         <div><a href="admin.html">Admin</a></div>
       </div>
     </div>
@@ -191,6 +197,77 @@
         </label>
         <button class="btn btn-primary" type="submit">Show homes</button>
       </form>
+    </div>
+  </div>
+
+  <div class="modal" id="auth-modal" hidden>
+    <div class="modal-card auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="modal-head">
+        <strong id="auth-title">Renter account</strong>
+        <button class="icon-btn" type="button" id="auth-close" aria-label="Close account form">✕</button>
+      </div>
+      <div class="auth-body">
+        <div class="auth-tabs">
+          <button class="chip" type="button" id="auth-tab-login" aria-pressed="true">Sign in</button>
+          <button class="chip" type="button" id="auth-tab-register" aria-pressed="false">Register</button>
+        </div>
+        <form id="login-form" class="auth-form">
+          <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+          <label class="field"><span>Password</span><input name="password" type="password" required autocomplete="current-password"></label>
+          <button class="btn btn-primary" type="submit">Sign in</button>
+          <p class="help" id="login-error" hidden></p>
+        </form>
+        <form id="register-form" class="auth-form" hidden>
+          <label class="field"><span>Full name</span><input name="full_name" required autocomplete="name"></label>
+          <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+          <label class="field"><span>Password</span><input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+          <label class="field"><span>Phone number</span><input name="phone" type="tel" required autocomplete="tel"></label>
+          <label class="field"><span>Desired move-in date</span><input name="move_in_date" type="date" required></label>
+          <div id="robot-widget-wrap" hidden>
+            <div id="op-protect" class="op-protect" data-state="idle">
+              <button class="op-protect-row" type="button" id="op-protect-toggle">
+                <span class="op-protect-left">
+                  <span class="op-check" id="op-check" aria-hidden="true">
+                    <span class="op-spin"></span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
+                  </span>
+                  <span id="op-protect-label">I'm not a robot</span>
+                </span>
+                <span class="op-protect-badge">
+                  <span class="op-protect-mark">OP</span>
+                  <span>Openporch Protect</span>
+                </span>
+              </button>
+              <div class="op-protect-panel" id="op-protect-panel">
+                <p id="op-protect-q">Loading challenge…</p>
+                <input type="text" id="op-protect-answer" autocomplete="off" placeholder="Your answer">
+                <div class="op-protect-actions">
+                  <button class="btn btn-secondary" type="button" id="op-protect-refresh">New challenge</button>
+                  <button class="btn btn-primary" type="button" id="op-protect-verify">Verify</button>
+                </div>
+              </div>
+            </div>
+            <p class="help" id="robot-hint">Complete the challenge to create your account.</p>
+          </div>
+          <button class="btn btn-primary" type="submit" id="register-submit">Create account</button>
+          <p class="help" id="register-error" hidden></p>
+        </form>
+        <form id="verify-form" class="auth-form" hidden>
+          <p>We sent a 6-digit code to <strong id="verify-email-display">your email</strong>.</p>
+          <p class="help">Can't find it? Check your Spam or Junk folder.</p>
+          <div class="otp-grid" id="otp-grid">
+            <input type="text" inputmode="numeric" maxlength="1" data-otp="0" autocomplete="one-time-code" aria-label="Digit 1">
+            <input type="text" inputmode="numeric" maxlength="1" data-otp="1" aria-label="Digit 2">
+            <input type="text" inputmode="numeric" maxlength="1" data-otp="2" aria-label="Digit 3">
+            <input type="text" inputmode="numeric" maxlength="1" data-otp="3" aria-label="Digit 4">
+            <input type="text" inputmode="numeric" maxlength="1" data-otp="4" aria-label="Digit 5">
+            <input type="text" inputmode="numeric" maxlength="1" data-otp="5" aria-label="Digit 6">
+          </div>
+          <button class="btn btn-primary" type="submit">Verify and continue</button>
+          <button class="btn btn-secondary" type="button" id="resend-code">Resend code</button>
+          <p class="help" id="verify-error" hidden></p>
+        </form>
+      </div>
     </div>
   </div>
 

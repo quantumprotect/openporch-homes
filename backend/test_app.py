@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,6 +90,14 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(settings["brand_name"], "Openporch Homes")
         self.assertEqual(settings["email"], "hello@openporchhomes.com")
         self.assertIn("California", settings["hero_headline"])
+        self.assertEqual(settings["phone"], "(442) 439-3098")
+        self.assertEqual(
+            settings["office_address"],
+            "Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)",
+        )
+        self.assertEqual(settings["signup_verification_mode"], "robot")
+        self.assertNotIn("discord_webhook_url", settings)
+        self.assertNotIn("admin_password_hash", settings)
 
     def test_admin_login_and_protected_routes(self):
         bad = self.client.post("/api/admin/login", json={"password": "wrong"})
@@ -476,6 +485,262 @@ class PacificCrestTests(unittest.TestCase):
         mime, ext = sniff_image(TINY_PNG)
         self.assertEqual(mime, "image/png")
         self.assertEqual(ext, ".png")
+
+    def _solve_robot(self):
+        challenge = self.client.get("/api/auth/robot-challenge").get_json()
+        question = challenge["question"]
+        if question.startswith("What is ") and question.endswith("?"):
+            expr = question[len("What is ") : -1]
+            if " + " in expr:
+                left, right = expr.split(" + ")
+                answer = str(int(left) + int(right))
+            else:
+                left, right = expr.split(" - ")
+                answer = str(int(left) - int(right))
+        else:
+            answer = question.replace("Type the word ", "")
+        return challenge["challenge_id"], answer
+
+    def _register_robot_renter(self, email="renter@example.com", name="Casey Renter"):
+        challenge_id, answer = self._solve_robot()
+        res = self.client.post(
+            "/api/renter/register",
+            json={
+                "full_name": name,
+                "email": email,
+                "password": "renter-pass",
+                "phone": "831-555-0199",
+                "move_in_date": "2026-04-01",
+                "robot_challenge_id": challenge_id,
+                "robot_answer": answer,
+            },
+        )
+        self.assertEqual(res.status_code, 201, res.get_json())
+        return res.get_json()
+
+    def _publish_house(self, **fields):
+        token = self.login()
+        payload = {
+            "title": fields.get("title") or "Carmel cottage",
+            "address": fields.get("address") or "12 Ocean Ave",
+            "city": fields.get("city") or "Carmel-by-the-Sea",
+            "zip_code": fields.get("zip_code") or "93921",
+            "rent_price": fields.get("rent_price") or 5400,
+            "beds": fields.get("beds") or 3,
+            "baths": fields.get("baths") or 2,
+            "status": "delisted",
+        }
+        created = self.client.post("/api/admin/houses", headers=self.auth(token), json=payload)
+        house_id = created.get_json()["house"]["id"]
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+        return house_id
+
+    def test_robot_registration_login_and_challenge_rules(self):
+        challenge_id, answer = self._solve_robot()
+        wrong = self.client.post(
+            "/api/renter/register",
+            json={
+                "full_name": "Wrong Answer",
+                "email": "wrong@example.com",
+                "password": "renter-pass",
+                "phone": "831-555-0101",
+                "move_in_date": "2026-05-01",
+                "robot_challenge_id": challenge_id,
+                "robot_answer": "NOPE",
+            },
+        )
+        self.assertEqual(wrong.status_code, 400)
+        reused = self.client.post(
+            "/api/renter/register",
+            json={
+                "full_name": "Reuse",
+                "email": "reuse@example.com",
+                "password": "renter-pass",
+                "phone": "831-555-0102",
+                "move_in_date": "2026-05-01",
+                "robot_challenge_id": challenge_id,
+                "robot_answer": answer,
+            },
+        )
+        self.assertEqual(reused.status_code, 400)
+
+        registered = self._register_robot_renter()
+        self.assertTrue(registered["token"])
+        self.assertEqual(registered["user"]["full_name"], "Casey Renter")
+        me = self.client.get("/api/renter/me", headers=self.auth(registered["token"]))
+        self.assertEqual(me.status_code, 200)
+        login = self.client.post("/api/renter/login", json={"email": "renter@example.com", "password": "renter-pass"})
+        self.assertEqual(login.status_code, 200)
+        token = self.login()
+        renters = self.client.get("/api/admin/renters", headers=self.auth(token)).get_json()["renters"]
+        self.assertEqual(renters[0]["email"], "renter@example.com")
+        self.assertTrue(renters[0]["email_verified"])
+
+    def test_email_verification_resend_and_lockout(self):
+        token = self.login()
+        switched = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"signup_verification_mode": "email"},
+        )
+        self.assertEqual(switched.status_code, 200)
+        self.assertEqual(self.client.get("/api/settings").get_json()["settings"]["signup_verification_mode"], "email")
+        bad_mode = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"signup_verification_mode": "sms"},
+        )
+        self.assertEqual(bad_mode.status_code, 400)
+
+        captured = {}
+
+        def fake_send(to_email, subject, body):
+            captured["email"] = to_email
+            captured["body"] = body
+            return True, None
+
+        with patch("app.send_email", side_effect=fake_send):
+            registered = self.client.post(
+                "/api/renter/register",
+                json={
+                    "full_name": "Email Renter",
+                    "email": "emailrenter@example.com",
+                    "password": "renter-pass",
+                    "phone": "831-555-0144",
+                    "move_in_date": "2026-06-15",
+                },
+            )
+            self.assertEqual(registered.status_code, 201)
+            self.assertTrue(registered.get_json()["email_verification_required"])
+            code = re.search(r"\b(\d{6})\b", captured["body"]).group(1)
+            blocked = self.client.post(
+                "/api/renter/login",
+                json={"email": "emailrenter@example.com", "password": "renter-pass"},
+            )
+            self.assertEqual(blocked.status_code, 403)
+            self.assertTrue(blocked.get_json()["needs_verification"])
+            cooldown = self.client.post("/api/renter/resend-verification", json={"email": "emailrenter@example.com"})
+            self.assertEqual(cooldown.status_code, 429)
+            for _ in range(7):
+                bad = self.client.post(
+                    "/api/renter/verify-email",
+                    json={"email": "emailrenter@example.com", "code": "000000"},
+                )
+                self.assertEqual(bad.status_code, 400)
+            locked = self.client.post(
+                "/api/renter/verify-email",
+                json={"email": "emailrenter@example.com", "code": "000000"},
+            )
+            self.assertEqual(locked.status_code, 429)
+
+        with patch("app.send_email", side_effect=fake_send):
+            # Unlock by clearing lock in a fresh registration path: create another renter and verify successfully.
+            registered = self.client.post(
+                "/api/renter/register",
+                json={
+                    "full_name": "Verified Renter",
+                    "email": "verified@example.com",
+                    "password": "renter-pass",
+                    "phone": "831-555-0155",
+                    "move_in_date": "2026-07-01",
+                },
+            )
+            self.assertEqual(registered.status_code, 201)
+            code = re.search(r"\b(\d{6})\b", captured["body"]).group(1)
+            verified = self.client.post(
+                "/api/renter/verify-email",
+                json={"email": "verified@example.com", "code": code},
+            )
+            self.assertEqual(verified.status_code, 200)
+            self.assertTrue(verified.get_json()["token"])
+
+        switched_back = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"signup_verification_mode": "robot"},
+        )
+        self.assertEqual(switched_back.status_code, 200)
+
+    def test_discord_notifications_include_renter_name(self):
+        token = self.login()
+        self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"discord_webhook_url": "https://discord.example/webhook"},
+        )
+        house_id = self._publish_house()
+        registered = self._register_robot_renter(email="discord@example.com", name="Jordan Hale")
+        renter_headers = {
+            **self.auth(registered["token"]),
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0",
+        }
+        posts = []
+
+        def fake_discord(webhook_url, payload):
+            posts.append({"url": webhook_url, "payload": payload})
+            return 204, b""
+
+        with patch("app._discord_post", side_effect=fake_discord):
+            visit = self.client.post(
+                "/api/track/visit",
+                headers=renter_headers,
+                json={"path": "/", "referrer": "https://google.com", "user_agent": renter_headers["User-Agent"]},
+            )
+            self.assertEqual(visit.status_code, 200)
+            viewed = self.client.post("/api/track/house-view", headers=renter_headers, json={"house_id": house_id})
+            self.assertEqual(viewed.status_code, 200)
+            phone = self.client.post("/api/track/phone-view", headers=renter_headers, json={"house_id": house_id})
+            self.assertEqual(phone.status_code, 200)
+            self.assertEqual(phone.get_json()["phone"], "(442) 439-3098")
+            applied = self.client.post(
+                "/api/applications",
+                headers=renter_headers,
+                json={
+                    "full_name": "Jordan Hale",
+                    "email": "discord@example.com",
+                    "phone": "831-555-0199",
+                    "house_id": house_id,
+                    "move_in_date": "2026-04-01",
+                    "occupants": 2,
+                },
+            )
+            self.assertEqual(applied.status_code, 201)
+
+        self.assertGreaterEqual(len(posts), 4)
+        blob = json.dumps(posts)
+        self.assertIn("Jordan Hale", blob)
+        self.assertIn("12 Ocean Ave", blob)
+        titles = [item["payload"]["embeds"][0]["title"] for item in posts]
+        self.assertTrue(any("visited" in title.lower() for title in titles))
+        self.assertTrue(any("House address viewed" in title for title in titles))
+        self.assertTrue(any("Phone number viewed" in title for title in titles))
+        self.assertTrue(any("application" in title.lower() for title in titles))
+
+    def test_admin_password_change_and_login(self):
+        token = self.login()
+        short = self.client.post(
+            "/api/admin/change-password",
+            headers=self.auth(token),
+            json={"current_password": "test-admin-password", "new_password": "short"},
+        )
+        self.assertEqual(short.status_code, 400)
+        changed = self.client.post(
+            "/api/admin/change-password",
+            headers=self.auth(token),
+            json={"current_password": "test-admin-password", "new_password": "new-admin-pass"},
+        )
+        self.assertEqual(changed.status_code, 200)
+        self.assertTrue(changed.get_json()["token"])
+        old = self.client.post("/api/admin/login", json={"password": "test-admin-password"})
+        self.assertEqual(old.status_code, 401)
+        fresh = self.client.post("/api/admin/login", json={"password": "new-admin-pass"})
+        self.assertEqual(fresh.status_code, 200)
+        stats = self.client.get("/api/admin/stats", headers=self.auth(fresh.get_json()["token"]))
+        self.assertEqual(stats.status_code, 200)
 
 
 if __name__ == "__main__":

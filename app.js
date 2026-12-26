@@ -2,6 +2,9 @@
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const FAV_KEY = "openporch_favorites";
   const CHAT_KEY = "openporch_chat_token";
+  const RENTER_TOKEN_KEY = "openporch_renter_token";
+  const RENTER_USER_KEY = "openporch_renter_user";
+  const VISIT_KEY = "openporch_visit_tracked";
   const state = {
     houses: [],
     settings: {},
@@ -11,6 +14,12 @@
     photoIndex: 0,
     chatHouseId: "",
     chatTimer: null,
+    renter: JSON.parse(localStorage.getItem(RENTER_USER_KEY) || "null"),
+    renterToken: localStorage.getItem(RENTER_TOKEN_KEY) || "",
+    robot: { challengeId: "", answer: "", passed: false },
+    pendingVerifyEmail: "",
+    resendTimer: null,
+    revealedPhones: {},
   };
 
   const $ = (id) => document.getElementById(id);
@@ -26,13 +35,24 @@
     return API + path;
   }
 
+  function authHeaders(extra = {}) {
+    const headers = { "Content-Type": "application/json", ...extra };
+    if (state.renterToken) headers.Authorization = "Bearer " + state.renterToken;
+    return headers;
+  }
+
   async function api(path, options = {}) {
     const res = await fetch(API + path, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
       ...options,
+      headers: authHeaders(options.headers || {}),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || "Request failed");
+    if (!res.ok) {
+      const err = new Error(data.error || "Request failed");
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
     return data;
   }
 
@@ -45,11 +65,9 @@
     state.settings = settings || {};
     document.querySelectorAll("[data-setting]").forEach((node) => {
       const key = node.getAttribute("data-setting");
+      if (key === "phone") return;
       const value = settings[key];
-      if (value === undefined || value === null || value === "") {
-        if (key === "phone") node.textContent = "Available on request";
-        return;
-      }
+      if (value === undefined || value === null || value === "") return;
       if (node.tagName === "A" && node.hasAttribute("data-setting-href")) {
         node.textContent = value;
         node.setAttribute("href", "mailto:" + value);
@@ -58,6 +76,8 @@
       }
     });
     if (settings.brand_name) document.title = settings.brand_name + " — California Rentals";
+    renderAllPhoneReveals();
+    applySignupMode();
   }
 
   function matches(house) {
@@ -94,6 +114,33 @@
     return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   }
 
+  function phoneKey(houseId) {
+    return houseId || "site";
+  }
+
+  function phoneRevealHtml(houseId, prominent) {
+    const key = phoneKey(houseId);
+    const phone = state.revealedPhones[key];
+    if (!phone) {
+      return `<button class="btn ${prominent ? "btn-primary" : "btn-secondary"} phone-view-btn" type="button" data-phone-view="${escapeHtml(houseId || "")}">View Phone Number</button>`;
+    }
+    const tel = phone.replace(/[^\d+]/g, "");
+    return `<div class="phone-revealed">
+      <a class="phone-number" href="tel:${escapeHtml(tel)}">${escapeHtml(phone)}</a>
+      <button class="btn btn-secondary" type="button" data-copy-phone="${escapeHtml(phone)}">Copy</button>
+    </div>`;
+  }
+
+  function renderPhoneReveal(node) {
+    const houseId = node.getAttribute("data-phone-house") || "";
+    const prominent = node.hasAttribute("data-prominent");
+    node.innerHTML = phoneRevealHtml(houseId, prominent);
+  }
+
+  function renderAllPhoneReveals() {
+    document.querySelectorAll(".phone-reveal").forEach(renderPhoneReveal);
+  }
+
   function renderListings() {
     const list = sorted(state.houses.filter(matches));
     $("result-count").textContent = list.length === 1 ? "1 home" : list.length + " homes";
@@ -114,9 +161,11 @@
           <div class="addr">${escapeHtml(house.title || house.address)}</div>
           <div class="meta">${escapeHtml([house.neighborhood, house.city, house.zip_code].filter(Boolean).join(" · "))}</div>
           <div class="meta">${house.beds ?? "–"} bd · ${house.baths ?? "–"} ba · ${house.sqft ? house.sqft + " sqft" : "Sqft n/a"}</div>
+          <div class="card-actions phone-reveal" data-phone-house="${house.id}"></div>
         </div>
       </article>`;
     }).join("");
+    renderAllPhoneReveals();
     fillHouseSelect();
   }
 
@@ -161,6 +210,7 @@
     $("detail-title").textContent = house.title || house.address;
     renderDetail();
     $("detail-modal").hidden = false;
+    trackHouseView(house.id);
   }
 
   function renderDetail() {
@@ -196,6 +246,10 @@
         <p>${escapeHtml(house.description || "Contact the office for more details about this home.")}</p>
         <div class="amenities">${(house.amenities || []).map((item) => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div>
         ${embed}
+        <div class="phone-panel">
+          <strong>Reach Property Owner / Agent</strong>
+          <div class="phone-reveal" data-phone-house="${house.id}" data-prominent="1"></div>
+        </div>
         <div class="detail-actions">
           ${house.virtual_tour_url ? `<a class="btn btn-secondary" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener">Virtual Tour</a>` : ""}
           <a class="btn btn-secondary" href="${mapsLink(house)}" target="_blank" rel="noopener">Google Maps</a>
@@ -203,6 +257,7 @@
           <button class="btn btn-secondary" type="button" id="detail-chat">Chat with an Agent</button>
         </div>
       </div>`;
+    renderAllPhoneReveals();
   }
 
   function stepPhoto(delta) {
@@ -210,6 +265,165 @@
     if (!photos.length) return;
     state.photoIndex = (state.photoIndex + delta + photos.length) % photos.length;
     renderDetail();
+  }
+
+  async function revealPhone(houseId) {
+    const key = phoneKey(houseId);
+    try {
+      const data = await api("/api/track/phone-view", {
+        method: "POST",
+        body: JSON.stringify({ house_id: houseId || null }),
+      });
+      state.revealedPhones[key] = data.phone || state.settings.phone || "";
+      renderAllPhoneReveals();
+      if (state.detail) renderDetail();
+      else renderListings();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function copyPhone(phone, button) {
+    try {
+      await navigator.clipboard.writeText(phone);
+      const original = button.textContent;
+      button.textContent = "Copied!";
+      setTimeout(() => { button.textContent = original; }, 1600);
+    } catch (_err) {
+      button.textContent = "Copy failed";
+    }
+  }
+
+  function setRenter(user, token) {
+    state.renter = user;
+    state.renterToken = token || "";
+    if (user && token) {
+      localStorage.setItem(RENTER_TOKEN_KEY, token);
+      localStorage.setItem(RENTER_USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(RENTER_TOKEN_KEY);
+      localStorage.removeItem(RENTER_USER_KEY);
+    }
+    renderAuthChrome();
+    prefillRenterForms();
+  }
+
+  function renderAuthChrome() {
+    const signedIn = Boolean(state.renter && state.renterToken);
+    $("nav-auth").hidden = signedIn;
+    $("renter-chip").hidden = !signedIn;
+    $("renter-name").textContent = signedIn ? state.renter.full_name : "";
+  }
+
+  function prefillRenterForms() {
+    if (!state.renter) return;
+    const apply = $("apply-form");
+    if (apply.full_name && !apply.full_name.value) apply.full_name.value = state.renter.full_name || "";
+    if (apply.email && !apply.email.value) apply.email.value = state.renter.email || "";
+    if (apply.phone && !apply.phone.value) apply.phone.value = state.renter.phone || "";
+    if (apply.move_in_date && !apply.move_in_date.value) apply.move_in_date.value = state.renter.move_in_date || "";
+    if ($("chat-name") && !$("chat-name").value) $("chat-name").value = state.renter.full_name || "";
+    if ($("chat-email") && !$("chat-email").value) $("chat-email").value = state.renter.email || "";
+  }
+
+  function isRobotMode() {
+    return (state.settings.signup_verification_mode || "robot") === "robot";
+  }
+
+  function applySignupMode() {
+    $("robot-widget-wrap").hidden = !isRobotMode();
+    $("register-submit").disabled = isRobotMode() && !state.robot.passed;
+  }
+
+  function setProtectState(next) {
+    const el = $("op-protect");
+    el.classList.remove("idle", "verifying", "challenge", "passed", "error");
+    el.classList.add(next);
+    el.dataset.state = next;
+    $("op-protect-label").textContent = next === "passed" ? "Verified" : next === "verifying" ? "Verifying…" : "I'm not a robot";
+  }
+
+  function resetRobot() {
+    state.robot = { challengeId: "", answer: "", passed: false };
+    setProtectState("idle");
+    $("op-protect-answer").value = "";
+    applySignupMode();
+  }
+
+  async function refreshRobotChallenge() {
+    setProtectState("verifying");
+    state.robot.passed = false;
+    applySignupMode();
+    try {
+      const data = await api("/api/auth/robot-challenge");
+      state.robot.challengeId = data.challenge_id;
+      $("op-protect-q").textContent = data.question || "";
+      $("op-protect-answer").value = "";
+      setProtectState("challenge");
+      $("op-protect-answer").focus();
+    } catch (err) {
+      setProtectState("error");
+      $("register-error").hidden = false;
+      $("register-error").textContent = err.message;
+    }
+  }
+
+  function showAuth(tab) {
+    $("auth-modal").hidden = false;
+    $("login-form").hidden = tab !== "login";
+    $("register-form").hidden = tab !== "register";
+    $("verify-form").hidden = tab !== "verify";
+    $("auth-tab-login").setAttribute("aria-pressed", String(tab === "login"));
+    $("auth-tab-register").setAttribute("aria-pressed", String(tab === "register"));
+    $("auth-title").textContent = tab === "verify" ? "Verify your email" : tab === "register" ? "Create a renter account" : "Sign in";
+    applySignupMode();
+    if (tab === "register") resetRobot();
+  }
+
+  function startResendCountdown(seconds) {
+    const btn = $("resend-code");
+    let left = seconds;
+    btn.disabled = true;
+    btn.textContent = "Resend code in " + left + "s";
+    if (state.resendTimer) clearInterval(state.resendTimer);
+    state.resendTimer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(state.resendTimer);
+        btn.disabled = false;
+        btn.textContent = "Resend code";
+        return;
+      }
+      btn.textContent = "Resend code in " + left + "s";
+    }, 1000);
+  }
+
+  function otpValue() {
+    return [...document.querySelectorAll("#otp-grid input")].map((input) => input.value.trim()).join("");
+  }
+
+  async function trackVisit() {
+    if (location.pathname.toLowerCase().includes("admin")) return;
+    try {
+      if (sessionStorage.getItem(VISIT_KEY) === "1" && !state.renter) return;
+    } catch (_err) { /* ignore */ }
+    try {
+      await api("/api/track/visit", {
+        method: "POST",
+        body: JSON.stringify({
+          path: location.pathname + location.hash,
+          referrer: document.referrer || "",
+          user_agent: navigator.userAgent,
+        }),
+      });
+      sessionStorage.setItem(VISIT_KEY, "1");
+    } catch (_err) { /* tracking should not block the page */ }
+  }
+
+  async function trackHouseView(houseId) {
+    try {
+      await api("/api/track/house-view", { method: "POST", body: JSON.stringify({ house_id: houseId }) });
+    } catch (_err) { /* ignore */ }
   }
 
   async function load() {
@@ -224,12 +438,24 @@
       $("status").textContent = "Listings could not be loaded. Check that the Openporch Homes API is running.";
       $("result-count").textContent = "Unavailable";
     }
+    if (state.renterToken) {
+      try {
+        const me = await api("/api/renter/me");
+        setRenter(me.user, state.renterToken);
+      } catch (_err) {
+        setRenter(null, "");
+      }
+    } else {
+      renderAuthChrome();
+    }
+    trackVisit();
   }
 
   function openChat(house) {
     state.chatHouseId = house ? house.id : "";
     $("chat-house-label").textContent = house ? ("Asking about " + (house.title || house.address)) : "Ask about any available home.";
     $("chat-panel").hidden = false;
+    prefillRenterForms();
     pollChat();
     if (state.chatTimer) clearInterval(state.chatTimer);
     state.chatTimer = setInterval(pollChat, 3000);
@@ -298,6 +524,22 @@
       renderListings();
       return;
     }
+    const phoneBtn = event.target.closest("[data-phone-view]");
+    if (phoneBtn) {
+      event.stopPropagation();
+      revealPhone(phoneBtn.getAttribute("data-phone-view"));
+      return;
+    }
+    const copyBtn = event.target.closest("[data-copy-phone]");
+    if (copyBtn) {
+      event.stopPropagation();
+      copyPhone(copyBtn.getAttribute("data-copy-phone"), copyBtn);
+      return;
+    }
+    if (event.target.closest(".phone-revealed")) {
+      event.stopPropagation();
+      return;
+    }
     const card = event.target.closest(".card");
     if (card) {
       const house = state.houses.find((item) => item.id === card.getAttribute("data-id"));
@@ -317,6 +559,7 @@
     if (event.target.id === "detail-apply" && state.detail) {
       $("apply-house").value = state.detail.id;
       $("detail-modal").hidden = true;
+      prefillRenterForms();
       document.getElementById("apply").scrollIntoView({ behavior: "smooth" });
     }
     if (event.target.id === "detail-chat" && state.detail) {
@@ -362,6 +605,137 @@
   $("detail-close").addEventListener("click", () => { $("detail-modal").hidden = true; });
   $("detail-modal").addEventListener("click", (event) => { if (event.target.id === "detail-modal") $("detail-modal").hidden = true; });
   $("lightbox").addEventListener("click", () => { $("lightbox").hidden = true; });
+  $("auth-close").addEventListener("click", () => { $("auth-modal").hidden = true; });
+  $("auth-modal").addEventListener("click", (event) => { if (event.target.id === "auth-modal") $("auth-modal").hidden = true; });
+  $("nav-auth").addEventListener("click", () => showAuth("login"));
+  $("auth-tab-login").addEventListener("click", () => showAuth("login"));
+  $("auth-tab-register").addEventListener("click", () => showAuth("register"));
+  $("nav-signout").addEventListener("click", () => setRenter(null, ""));
+
+  $("login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("login-error").hidden = true;
+    const form = new FormData(event.target);
+    try {
+      const data = await api("/api/renter/login", { method: "POST", body: JSON.stringify(Object.fromEntries(form.entries())) });
+      setRenter(data.user, data.token);
+      $("auth-modal").hidden = true;
+      trackVisit();
+    } catch (err) {
+      if (err.data && err.data.needs_verification) {
+        state.pendingVerifyEmail = err.data.email || form.get("email");
+        $("verify-email-display").textContent = state.pendingVerifyEmail;
+        showAuth("verify");
+        startResendCountdown(60);
+        return;
+      }
+      $("login-error").hidden = false;
+      $("login-error").textContent = err.message;
+    }
+  });
+
+  $("op-protect-toggle").addEventListener("click", async () => {
+    if (state.robot.passed || $("op-protect").dataset.state === "challenge") return;
+    await refreshRobotChallenge();
+  });
+  $("op-protect-refresh").addEventListener("click", refreshRobotChallenge);
+  $("op-protect-verify").addEventListener("click", () => {
+    const answer = $("op-protect-answer").value.trim();
+    if (!state.robot.challengeId) {
+      refreshRobotChallenge();
+      return;
+    }
+    if (!answer) return;
+    state.robot.answer = answer;
+    state.robot.passed = true;
+    setProtectState("passed");
+    applySignupMode();
+  });
+  $("op-protect-answer").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      $("op-protect-verify").click();
+    }
+  });
+
+  $("register-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("register-error").hidden = true;
+    const payload = Object.fromEntries(new FormData(event.target).entries());
+    if (isRobotMode()) {
+      if (!state.robot.passed) {
+        $("register-error").hidden = false;
+        $("register-error").textContent = "Complete the I'm not a robot challenge first.";
+        return;
+      }
+      payload.robot_challenge_id = state.robot.challengeId;
+      payload.robot_answer = state.robot.answer;
+    }
+    try {
+      const data = await api("/api/renter/register", { method: "POST", body: JSON.stringify(payload) });
+      if (data.email_verification_required) {
+        state.pendingVerifyEmail = data.email;
+        $("verify-email-display").textContent = data.email;
+        showAuth("verify");
+        startResendCountdown(60);
+        if (data.mail_warning) {
+          $("verify-error").hidden = false;
+          $("verify-error").textContent = data.mail_warning;
+        }
+        return;
+      }
+      setRenter(data.user, data.token);
+      $("auth-modal").hidden = true;
+      trackVisit();
+    } catch (err) {
+      $("register-error").hidden = false;
+      $("register-error").textContent = err.message;
+      if (isRobotMode()) resetRobot();
+    }
+  });
+
+  $("verify-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("verify-error").hidden = true;
+    try {
+      const data = await api("/api/renter/verify-email", {
+        method: "POST",
+        body: JSON.stringify({ email: state.pendingVerifyEmail, code: otpValue() }),
+      });
+      setRenter(data.user, data.token);
+      $("auth-modal").hidden = true;
+      trackVisit();
+    } catch (err) {
+      $("verify-error").hidden = false;
+      $("verify-error").textContent = err.message;
+    }
+  });
+
+  $("resend-code").addEventListener("click", async () => {
+    $("verify-error").hidden = true;
+    try {
+      await api("/api/renter/resend-verification", {
+        method: "POST",
+        body: JSON.stringify({ email: state.pendingVerifyEmail }),
+      });
+      startResendCountdown(60);
+    } catch (err) {
+      $("verify-error").hidden = false;
+      $("verify-error").textContent = err.message;
+    }
+  });
+
+  $("otp-grid").addEventListener("input", (event) => {
+    const input = event.target.closest("input");
+    if (!input) return;
+    input.value = input.value.replace(/\D/g, "").slice(0, 1);
+    if (input.value && input.nextElementSibling) input.nextElementSibling.focus();
+  });
+  $("otp-grid").addEventListener("keydown", (event) => {
+    if (event.key === "Backspace" && !event.target.value && event.target.previousElementSibling) {
+      event.target.previousElementSibling.focus();
+    }
+  });
 
   $("apply-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -373,6 +747,7 @@
       $("apply-confirm").hidden = false;
       $("apply-confirm").textContent = "Application received. Your reference ID is " + result.reference_id + ".";
       event.target.reset();
+      prefillRenterForms();
     } catch (err) {
       $("apply-error").hidden = false;
       $("apply-error").textContent = err.message;
@@ -409,5 +784,7 @@
   });
 
   saveFavorites();
+  renderAuthChrome();
+  renderAllPhoneReveals();
   load();
 })();
