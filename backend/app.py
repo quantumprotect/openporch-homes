@@ -73,6 +73,20 @@ from duplicates import (
     duplicate_fields,
     find_duplicate_matches,
 )
+from push_ingest import (
+    FORMAT_HELP,
+    MAX_PUSH_BYTES,
+    PUSH_FETCH_TIMEOUT,
+    PUSH_SOURCE_TYPES,
+    PUSH_STATUSES,
+    assert_safe_fetch_url,
+    decode_push_link_payload,
+    extract_report_text,
+    normalize_public_paste_url,
+    source_label_from,
+    source_url_from,
+    tokens_match,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 LOG = logging.getLogger("openporch")
@@ -140,7 +154,8 @@ ADMIN_SETTING_KEYS = SETTING_KEYS + NOTIFY_KEYS + AUTO_PRICE_REVIEW_KEYS + (
 PUBLIC_SETTING_KEYS = SETTING_KEYS + ("signup_verification_mode", "homepage_showcase_mode")
 WEBSITE_THEMES = ("default", "christmas")
 SITE_SETTING_KEYS = ("website_theme", "holiday_promo_banner")
-PERSISTED_SITE_SETTING_KEYS = SITE_SETTING_KEYS + AUTO_PRICE_REVIEW_KEYS
+PUSH_SITE_SETTING_KEYS = ("ai_push_token", "ai_push_enabled")
+PERSISTED_SITE_SETTING_KEYS = SITE_SETTING_KEYS + AUTO_PRICE_REVIEW_KEYS + PUSH_SITE_SETTING_KEYS
 DEFAULT_PHONE = "(442) 439-3098"
 DEFAULT_OFFICE_ADDRESS = "Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)"
 PLACEHOLDER_PHONES = {"", "Available on request"}
@@ -168,6 +183,8 @@ DEFAULT_SETTINGS = {
     "website_theme": "default",
     "holiday_promo_banner": "1",
     **DEFAULT_AUTO_PRICE_REVIEW,
+    "ai_push_token": "",
+    "ai_push_enabled": "1",
     "admin_password_hash": "",
 }
 GEO_TIMEOUT = 2.5
@@ -733,6 +750,7 @@ def create_app(test_config=None):
         GEMINI_MAX_OUTPUT_TOKENS=int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS") or str(GEMINI_MAX_OUTPUT_TOKENS)),
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS") or "*",
         PUBLIC_SITE_URL=(os.environ.get("PUBLIC_SITE_URL") or "https://quantumprotect.github.io/openporch-homes/").rstrip("/") + "/",
+        PUBLIC_API_URL=(os.environ.get("PUBLIC_API_URL") or "").rstrip("/"),
         TESTING=False,
         MAX_CONTENT_LENGTH=max(MAX_REPORT_BYTES + (MAX_IMAGE_BYTES * 4), 64 * 1024 * 1024),
     )
@@ -926,6 +944,19 @@ def create_app(test_config=None):
                 token_hash TEXT PRIMARY KEY,
                 expires_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS push_requests (
+                id TEXT PRIMARY KEY,
+                source_type TEXT NOT NULL DEFAULT 'ai_webhook',
+                source_label TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL DEFAULT '',
+                raw_text TEXT NOT NULL DEFAULT '',
+                parsed_summary_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                imported_house_ids_json TEXT NOT NULL DEFAULT '[]',
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                decided_at TEXT NOT NULL DEFAULT ''
+            );
             """
         )
         for key, value in DEFAULT_SETTINGS.items():
@@ -940,6 +971,8 @@ def create_app(test_config=None):
                 value = DEFAULT_SETTINGS[key]
             if key == "holiday_promo_banner":
                 value = normalize_flag(value)
+            if key == "ai_push_enabled":
+                value = normalize_flag(value if value not in (None, "") else "1")
             conn.execute(
                 "INSERT OR IGNORE INTO site_settings(key, value) VALUES (?, ?)",
                 (key, value),
@@ -1031,6 +1064,38 @@ def create_app(test_config=None):
             """
         )
         seed_gemini_api_keys(conn)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS push_requests (
+                id TEXT PRIMARY KEY,
+                source_type TEXT NOT NULL DEFAULT 'ai_webhook',
+                source_label TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL DEFAULT '',
+                raw_text TEXT NOT NULL DEFAULT '',
+                parsed_summary_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                imported_house_ids_json TEXT NOT NULL DEFAULT '[]',
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                decided_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        token_row = conn.execute("SELECT value FROM site_settings WHERE key = 'ai_push_token'").fetchone()
+        if not token_row or not str(token_row[0] or "").strip():
+            token = secrets.token_urlsafe(24)
+            conn.execute(
+                "INSERT INTO site_settings(key, value) VALUES ('ai_push_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (token,),
+            )
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES ('ai_push_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (token,),
+            )
+        enabled_row = conn.execute("SELECT value FROM site_settings WHERE key = 'ai_push_enabled'").fetchone()
+        if not enabled_row:
+            conn.execute("INSERT OR IGNORE INTO site_settings(key, value) VALUES ('ai_push_enabled', '1')")
+            conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('ai_push_enabled', '1')")
         conn.commit()
         conn.close()
 
@@ -1228,6 +1293,7 @@ def create_app(test_config=None):
         theme = as_text(data.get("website_theme")).lower()
         data["website_theme"] = theme if theme in WEBSITE_THEMES else "default"
         data["holiday_promo_banner"] = normalize_flag(data.get("holiday_promo_banner", "1"))
+        data["ai_push_enabled"] = normalize_flag(data.get("ai_push_enabled", "1"))
         data.update(coerce_auto_price_review_settings(data))
         return data
 
@@ -2575,6 +2641,9 @@ def create_app(test_config=None):
                 "public": public,
                 "new_applications": new_apps,
                 "unread_chats": unread,
+                "pending_push_requests": db().execute(
+                    "SELECT COUNT(*) AS n FROM push_requests WHERE status = 'pending'"
+                ).fetchone()["n"],
                 "gemini_calls_today": gemini_calls_today(),
                 "gemini_daily_cap": app.config["GEMINI_DAILY_CAP"],
                 "gemini_configured": gemini_keys_configured(),
@@ -3146,6 +3215,323 @@ def create_app(test_config=None):
             return houses_from_import(None, payload)
         raise ValueError("Paste a California rental .txt report, a house JSON object, or a JSON list of houses.")
 
+    def public_api_base_url():
+        configured = as_text(app.config.get("PUBLIC_API_URL") or os.environ.get("PUBLIC_API_URL")).rstrip("/")
+        if configured:
+            parsed = urlparse(configured if "://" in configured else "https://" + configured)
+            if parsed.scheme in {"http", "https"} and parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}"
+        return request.host_url.rstrip("/")
+
+    def admin_push_base_url():
+        site = public_site_url().rstrip("/") + "/"
+        return site + "admin/"
+
+    def ensure_push_token():
+        settings = get_settings()
+        token = as_text(settings.get("ai_push_token"))
+        if token:
+            return token
+        token = secrets.token_urlsafe(24)
+        set_setting("ai_push_token", token)
+        db().commit()
+        return token
+
+    def push_enabled():
+        return normalize_flag(get_settings().get("ai_push_enabled", "1")) == "1"
+
+    def push_config_payload():
+        token = ensure_push_token()
+        endpoint = public_api_base_url() + "/api/ingest/" + token
+        return {
+            "ok": True,
+            "enabled": push_enabled(),
+            "token": token,
+            "endpoint_url": endpoint,
+            "admin_push_base_url": admin_push_base_url(),
+        }
+
+    def parse_json_blob(raw):
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+
+    def houses_from_push_payload(payload, text=""):
+        source_text = text if isinstance(text, str) else ""
+        body = payload
+        if isinstance(payload, dict):
+            nested = extract_report_text(payload)
+            if nested:
+                source_text = nested
+            elif isinstance(payload.get("houses"), list):
+                items, diagnostics, source_format = houses_from_import(payload, "", "json")
+                return items, diagnostics, source_format, json.dumps(payload)
+        if isinstance(payload, list):
+            items, diagnostics, source_format = houses_from_import(payload, "", "json")
+            return items, diagnostics, source_format, json.dumps(payload)
+        if source_text.strip():
+            parsed_json = parse_json_blob(source_text)
+            if isinstance(parsed_json, dict) and (
+                extract_report_text(parsed_json) or isinstance(parsed_json.get("houses"), list)
+            ):
+                return houses_from_push_payload(parsed_json, extract_report_text(parsed_json))
+            items, diagnostics, source_format = houses_from_import(
+                parsed_json if parsed_json is not None else None,
+                source_text,
+            )
+            stored = source_text
+            return items, diagnostics, source_format, stored
+        raise ValueError(FORMAT_HELP)
+
+    def preview_house(item, source_format):
+        fallback = as_text((item or {}).get("address") or (item or {}).get("title"))
+        fields = item if source_format == "report" else normalize_lookup(item if isinstance(item, dict) else {}, fallback)
+        photo_urls = fields.get("photo_urls") or []
+        if not isinstance(photo_urls, list):
+            photo_urls = []
+        return {
+            "address": as_text(fields.get("address") or fallback),
+            "title": as_text(fields.get("title") or fallback),
+            "city": as_text(fields.get("city")),
+            "zip_code": as_text(fields.get("zip_code")),
+            "state": as_text(fields.get("state") or "CA"),
+            "rent_price": fields.get("rent_price"),
+            "beds": fields.get("beds"),
+            "baths": fields.get("baths"),
+            "photo_count": len(photo_urls),
+            "photo_urls": photo_urls,
+        }
+
+    def build_parsed_summary(items, source_format, diagnostics=None):
+        houses = []
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            preview = preview_house(item, source_format)
+            prior = duplicate_info_for(
+                preview.get("address"),
+                preview.get("city"),
+                preview.get("zip_code"),
+                preview.get("state"),
+            )
+            preview.update(prior)
+            houses.append(preview)
+        return {
+            "count": len(houses),
+            "format": source_format,
+            "houses": houses,
+            "warnings": list((diagnostics or {}).get("warnings") or []),
+        }
+
+    def enrich_push_summary(summary):
+        data = dict(summary or {})
+        houses = []
+        for item in data.get("houses") or []:
+            preview = dict(item)
+            prior = duplicate_info_for(
+                preview.get("address"),
+                preview.get("city"),
+                preview.get("zip_code"),
+                preview.get("state"),
+            )
+            preview.update(prior)
+            houses.append(preview)
+        data["houses"] = houses
+        data["count"] = len(houses)
+        data["duplicate_count"] = sum(1 for item in houses if item.get("is_duplicate"))
+        return data
+
+    def push_request_row(request_id):
+        return db().execute("SELECT * FROM push_requests WHERE id = ?", (request_id,)).fetchone()
+
+    def push_request_payload(row, live_duplicates=False):
+        try:
+            summary = json.loads(row["parsed_summary_json"] or "{}")
+        except json.JSONDecodeError:
+            summary = {}
+        if live_duplicates and row["status"] == "pending":
+            summary = enrich_push_summary(summary)
+        try:
+            imported_ids = json.loads(row["imported_house_ids_json"] or "[]")
+        except json.JSONDecodeError:
+            imported_ids = []
+        houses = summary.get("houses") or []
+        return {
+            "id": row["id"],
+            "source_type": row["source_type"],
+            "source_label": row["source_label"],
+            "source_url": row["source_url"],
+            "raw_text": row["raw_text"],
+            "parsed_summary": summary,
+            "parsed_summary_json": row["parsed_summary_json"],
+            "houses": houses,
+            "houses_detected": summary.get("count") or len(houses),
+            "status": row["status"],
+            "imported_house_ids": imported_ids,
+            "imported_house_ids_json": row["imported_house_ids_json"],
+            "note": row["note"],
+            "created_at": row["created_at"],
+            "decided_at": row["decided_at"],
+        }
+
+    def save_push_request(source_type, source_label, source_url, raw_text, items, diagnostics, source_format):
+        if source_type not in PUSH_SOURCE_TYPES:
+            source_type = "ai_webhook"
+        if not items:
+            raise ValueError(FORMAT_HELP)
+        summary = build_parsed_summary(items, source_format, diagnostics)
+        request_id = uuid.uuid4().hex
+        now = utc_now()
+        db().execute(
+            """
+            INSERT INTO push_requests (
+                id, source_type, source_label, source_url, raw_text, parsed_summary_json,
+                status, imported_house_ids_json, note, created_at, decided_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', '[]', '', ?, '')
+            """,
+            (
+                request_id,
+                source_type,
+                as_text(source_label)[:120],
+                as_text(source_url)[:500],
+                raw_text if isinstance(raw_text, str) else json.dumps(raw_text),
+                json.dumps(summary),
+                now,
+            ),
+        )
+        db().commit()
+        row = push_request_row(request_id)
+        LOG.info(
+            "queued push request id=%s source_type=%s houses=%s",
+            request_id,
+            source_type,
+            summary.get("count"),
+        )
+        return row, summary
+
+    def import_house_items(items, diagnostics, source_format, status="pending", skip_duplicates=False):
+        created = []
+        skipped = []
+        errors = list((diagnostics or {}).get("errors") or [])
+        warnings = list((diagnostics or {}).get("warnings") or [])
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                errors.append({"index": index, "error": "Each house must be a JSON object or parsed report property."})
+                continue
+            fallback = as_text(item.get("address") or item.get("title")) or f"Imported house {index + 1}"
+            try:
+                fields = item if source_format == "report" else normalize_lookup(item, fallback)
+                prior = duplicate_info_for(
+                    fields.get("address") or fallback,
+                    fields.get("city"),
+                    fields.get("zip_code"),
+                    fields.get("state"),
+                )
+                if skip_duplicates and prior["is_duplicate"]:
+                    skipped.append(
+                        {
+                            "index": index,
+                            "address": fields.get("address") or fallback,
+                            **prior,
+                        }
+                    )
+                    if prior["duplicate_warning"] and prior["duplicate_warning"] not in warnings:
+                        warnings.append(prior["duplicate_warning"])
+                    continue
+                source_urls = select_single_source_image_urls(fields.get("photo_urls") or [])
+                fields["photo_urls"] = source_urls
+                try:
+                    photos, skipped_photos = attach_downloaded_photos(source_urls)
+                except Exception:
+                    LOG.exception("import image download failed address=%s; adding house without photos", fallback)
+                    photos, skipped_photos = [], [{"url": "", "reason": "image download failed"}]
+                fields["photos"] = photos
+                row = insert_house(fields, status=status)
+                image_info = image_import_summary(photos, skipped_photos, source_urls)
+                house = admin_house_payload(row)
+                created.append(
+                    {
+                        "house": house,
+                        "warnings": item.get("warnings") or [],
+                        **prior,
+                        **image_info,
+                    }
+                )
+                if prior["is_duplicate"] and prior["duplicate_warning"] not in warnings:
+                    warnings.append(prior["duplicate_warning"])
+            except Exception as exc:
+                LOG.exception("import failed for item index=%s address=%s", index, fallback)
+                errors.append({"index": index, "address": fallback, "error": str(exc)})
+        return created, errors, warnings, skipped
+
+    def fetch_public_text(url):
+        normalized = normalize_public_paste_url(url)
+        safe_url = assert_safe_fetch_url(normalized)
+        req = Request(
+            safe_url,
+            headers={
+                "User-Agent": BROWSER_UA,
+                "Accept": "text/plain, application/json, text/markdown, */*;q=0.8",
+            },
+        )
+        try:
+            with urlopen(req, timeout=PUSH_FETCH_TIMEOUT) as resp:
+                final_url = ""
+                if hasattr(resp, "geturl"):
+                    final_url = resp.geturl() or ""
+                if final_url:
+                    assert_safe_fetch_url(final_url)
+                status = int(getattr(resp, "status", 200) or 200)
+                data = resp.read(MAX_PUSH_BYTES + 1)
+        except HTTPError as exc:
+            raise ValueError(f"Could not fetch that URL (HTTP {exc.code}).") from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ValueError("Could not fetch that public URL. Check the link and try again.") from exc
+        if status != 200:
+            raise ValueError(f"Could not fetch that URL (HTTP {status}).")
+        if len(data) > MAX_PUSH_BYTES:
+            raise ValueError("That public URL is larger than the 2 MB limit.")
+        text = data.decode("utf-8-sig", errors="replace")
+        if not text.strip():
+            raise ValueError("That public URL returned empty text.")
+        return text, safe_url
+
+    def read_ingest_body():
+        raw = request.get_data(cache=True) or b""
+        if len(raw) > MAX_PUSH_BYTES:
+            raise OverflowError("The push payload is too large. Keep it under 2 MB.")
+        content_type = (request.content_type or "").split(";")[0].strip().lower()
+        text = raw.decode("utf-8-sig", errors="replace")
+        payload = None
+        if content_type == "application/json" or (text.strip().startswith("{") or text.strip().startswith("[")):
+            payload = parse_json_blob(text)
+            if payload is None and content_type == "application/json":
+                raise ValueError("The JSON payload could not be parsed. " + FORMAT_HELP)
+        if payload is None:
+            payload = text
+        return payload, text
+
+    def ingest_token_from_request(path_token=""):
+        if path_token:
+            return as_text(path_token)
+        header_token = as_text(request.headers.get("X-OpenPorch-Push-Token"))
+        if header_token:
+            return header_token
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return ""
+
+    def reject_ingest_auth(path_token=""):
+        if not push_enabled():
+            return json_error("Incoming AI push is disabled.", 403)
+        expected = ensure_push_token()
+        given = ingest_token_from_request(path_token)
+        if not tokens_match(given, expected):
+            return json_error("Invalid push token.", 404)
+        return None
+
     @app.post("/api/admin/import")
     @require_admin
     def admin_import_houses():
@@ -3171,46 +3557,9 @@ def create_app(test_config=None):
             status,
             uploaded_name,
         )
-        created = []
-        errors = list(diagnostics.get("errors") or [])
-        warnings = list(diagnostics.get("warnings") or [])
-        for index, item in enumerate(items):
-            if not isinstance(item, dict):
-                errors.append({"index": index, "error": "Each house must be a JSON object or parsed report property."})
-                continue
-            fallback = as_text(item.get("address") or item.get("title")) or f"Imported house {index + 1}"
-            try:
-                fields = item if source_format == "report" else normalize_lookup(item, fallback)
-                prior = duplicate_info_for(
-                    fields.get("address") or fallback,
-                    fields.get("city"),
-                    fields.get("zip_code"),
-                    fields.get("state"),
-                )
-                source_urls = select_single_source_image_urls(fields.get("photo_urls") or [])
-                fields["photo_urls"] = source_urls
-                try:
-                    photos, skipped = attach_downloaded_photos(source_urls)
-                except Exception:
-                    LOG.exception("import image download failed address=%s; adding house without photos", fallback)
-                    photos, skipped = [], [{"url": "", "reason": "image download failed"}]
-                fields["photos"] = photos
-                row = insert_house(fields, status=status)
-                image_info = image_import_summary(photos, skipped, source_urls)
-                house = admin_house_payload(row)
-                created.append(
-                    {
-                        "house": house,
-                        "warnings": item.get("warnings") or [],
-                        **prior,
-                        **image_info,
-                    }
-                )
-                if prior["is_duplicate"] and prior["duplicate_warning"] not in warnings:
-                    warnings.append(prior["duplicate_warning"])
-            except Exception as exc:
-                LOG.exception("import failed for item index=%s address=%s", index, fallback)
-                errors.append({"index": index, "address": fallback, "error": str(exc)})
+        created, errors, warnings, _skipped = import_house_items(
+            items, diagnostics, source_format, status=status, skip_duplicates=False
+        )
         if not created:
             return json_error(
                 "No houses could be imported.",
@@ -3262,6 +3611,262 @@ def create_app(test_config=None):
                 "is_duplicate": any(item.get("is_duplicate") for item in created),
             }
         ), 201
+
+    @app.get("/api/admin/push-config")
+    @require_admin
+    def admin_get_push_config():
+        return jsonify(push_config_payload())
+
+    @app.post("/api/admin/push-config")
+    @require_admin
+    def admin_update_push_config():
+        payload = request.get_json(silent=True) or {}
+        if "enabled" in payload:
+            set_setting("ai_push_enabled", normalize_flag(payload.get("enabled")))
+        if payload.get("rotate") in {True, 1, "1", "true", "yes", "on"}:
+            set_setting("ai_push_token", secrets.token_urlsafe(24))
+        db().commit()
+        return jsonify(push_config_payload())
+
+    @app.get("/api/admin/push-requests")
+    @require_admin
+    def admin_list_push_requests():
+        status = as_text(request.args.get("status") or "pending").lower() or "pending"
+        if status not in PUSH_STATUSES and status != "all":
+            return json_error("status must be pending, accepted, rejected, or all.")
+        if status == "all":
+            rows = db().execute("SELECT * FROM push_requests ORDER BY created_at DESC, id DESC").fetchall()
+        else:
+            rows = db().execute(
+                "SELECT * FROM push_requests WHERE status = ? ORDER BY created_at DESC, id DESC",
+                (status,),
+            ).fetchall()
+        pending_count = db().execute(
+            "SELECT COUNT(*) AS n FROM push_requests WHERE status = 'pending'"
+        ).fetchone()["n"]
+        return jsonify(
+            {
+                "ok": True,
+                "status": status,
+                "pending_count": pending_count,
+                "requests": [push_request_payload(row, live_duplicates=True) for row in rows],
+            }
+        )
+
+    @app.post("/api/admin/push-requests/fetch-url")
+    @require_admin
+    def admin_fetch_push_url():
+        payload = request.get_json(silent=True) or {}
+        url = as_text(payload.get("url") or payload.get("source_url"))
+        if not url:
+            return json_error("Provide a public http(s) URL.")
+        try:
+            text, fetched_url = fetch_public_text(url)
+            items, diagnostics, source_format, stored = houses_from_push_payload(text, text)
+            row, summary = save_push_request(
+                "public_url",
+                source_label_from(payload, urlparse(fetched_url).hostname or "Public URL"),
+                fetched_url,
+                stored,
+                items,
+                diagnostics,
+                source_format,
+            )
+        except ReportParseError as exc:
+            return json_error(str(exc), 400, diagnostics=exc.diagnostics, hint=FORMAT_HELP)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return json_error(str(exc), 400, hint=FORMAT_HELP)
+        except Exception:
+            LOG.exception("fetch-url push failed url=%s", url)
+            return json_error("Could not fetch or parse that public URL.", 400, hint=FORMAT_HELP)
+        return jsonify(
+            {
+                "ok": True,
+                "request": push_request_payload(row, live_duplicates=True),
+                "request_id": row["id"],
+                "status": "pending",
+                "houses_detected": summary.get("count") or 0,
+            }
+        ), 201
+
+    @app.post("/api/admin/push-requests/from-link")
+    @require_admin
+    def admin_push_from_link():
+        payload = request.get_json(silent=True) or {}
+        raw_push = payload.get("push") or payload.get("payload") or payload.get("hash") or ""
+        decoded = {}
+        if raw_push:
+            try:
+                decoded = decode_push_link_payload(raw_push)
+            except ValueError as exc:
+                return json_error(str(exc), 400, hint=FORMAT_HELP)
+        merged = dict(decoded)
+        merged.update({key: value for key, value in payload.items() if key not in {"push", "payload", "hash"} and value not in (None, "")})
+        try:
+            items, diagnostics, source_format, stored = houses_from_push_payload(
+                merged,
+                extract_report_text(merged) or as_text(merged.get("report_text")),
+            )
+            row, summary = save_push_request(
+                "prompt_link",
+                source_label_from(merged, "1-Click Prompt Link"),
+                source_url_from(merged),
+                stored,
+                items,
+                diagnostics,
+                source_format,
+            )
+        except ReportParseError as exc:
+            return json_error(str(exc), 400, diagnostics=exc.diagnostics, hint=FORMAT_HELP)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return json_error(str(exc), 400, hint=FORMAT_HELP)
+        return jsonify(
+            {
+                "ok": True,
+                "request": push_request_payload(row, live_duplicates=True),
+                "request_id": row["id"],
+                "status": "pending",
+                "houses_detected": summary.get("count") or 0,
+            }
+        ), 201
+
+    @app.post("/api/admin/push-requests/<request_id>/accept")
+    @require_admin
+    def admin_accept_push_request(request_id):
+        row = push_request_row(request_id)
+        if not row:
+            return json_error("Push request not found.", 404)
+        if row["status"] != "pending":
+            return json_error("Only pending push requests can be accepted.", 409)
+        payload = request.get_json(silent=True) or {}
+        skip_duplicates = payload.get("skip_duplicates", True)
+        if skip_duplicates in {False, 0, "0", "false", "off", "no"}:
+            skip_duplicates = False
+        else:
+            skip_duplicates = True
+        try:
+            stored_summary = json.loads(row["parsed_summary_json"] or "{}")
+        except json.JSONDecodeError:
+            stored_summary = {}
+        requested_format = as_text(stored_summary.get("format"))
+        try:
+            parsed_json = parse_json_blob(row["raw_text"])
+            items, diagnostics, source_format = houses_from_import(
+                parsed_json if isinstance(parsed_json, (dict, list)) else None,
+                row["raw_text"],
+                requested_format,
+            )
+        except ReportParseError as exc:
+            return json_error(str(exc), 422, diagnostics=exc.diagnostics)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return json_error(str(exc), 400)
+        created, errors, warnings, skipped = import_house_items(
+            items,
+            diagnostics,
+            source_format,
+            status="pending",
+            skip_duplicates=skip_duplicates,
+        )
+        if not created and not skipped:
+            return json_error("No houses could be imported from this push request.", 422, errors=errors, warnings=warnings)
+        imported_ids = [item["house"]["id"] for item in created]
+        db().execute(
+            """
+            UPDATE push_requests
+            SET status = 'accepted', imported_house_ids_json = ?, decided_at = ?, note = ?
+            WHERE id = ?
+            """,
+            (json.dumps(imported_ids), utc_now(), as_text(payload.get("note")), request_id),
+        )
+        db().commit()
+        updated = push_request_row(request_id)
+        houses_without_images = sum(1 for item in created if item.get("no_images_found"))
+        return jsonify(
+            {
+                "ok": True,
+                "request": push_request_payload(updated),
+                "created": created,
+                "houses": [item["house"] for item in created],
+                "skipped_duplicates": skipped,
+                "errors": errors,
+                "warnings": warnings,
+                "count": len(created),
+                "houses_without_images": houses_without_images,
+                "status": "accepted",
+                "skip_duplicates": skip_duplicates,
+            }
+        )
+
+    @app.post("/api/admin/push-requests/<request_id>/reject")
+    @require_admin
+    def admin_reject_push_request(request_id):
+        row = push_request_row(request_id)
+        if not row:
+            return json_error("Push request not found.", 404)
+        if row["status"] != "pending":
+            return json_error("Only pending push requests can be rejected.", 409)
+        payload = request.get_json(silent=True) or {}
+        db().execute(
+            "UPDATE push_requests SET status = 'rejected', note = ?, decided_at = ? WHERE id = ?",
+            (as_text(payload.get("note")), utc_now(), request_id),
+        )
+        db().commit()
+        return jsonify({"ok": True, "request": push_request_payload(push_request_row(request_id)), "status": "rejected"})
+
+    @app.delete("/api/admin/push-requests/<request_id>")
+    @require_admin
+    def admin_delete_push_request(request_id):
+        row = push_request_row(request_id)
+        if not row:
+            return json_error("Push request not found.", 404)
+        db().execute("DELETE FROM push_requests WHERE id = ?", (request_id,))
+        db().commit()
+        return jsonify({"ok": True, "deleted": request_id})
+
+    def handle_ingest(path_token=""):
+        denied = reject_ingest_auth(path_token)
+        if denied:
+            return denied
+        try:
+            payload, text = read_ingest_body()
+            items, diagnostics, source_format, stored = houses_from_push_payload(payload, text)
+            label = source_label_from(payload if isinstance(payload, dict) else {}, "AI webhook")
+            source_url = source_url_from(payload if isinstance(payload, dict) else {})
+            row, summary = save_push_request(
+                "ai_webhook",
+                label,
+                source_url,
+                stored,
+                items,
+                diagnostics,
+                source_format,
+            )
+        except OverflowError as exc:
+            return json_error(str(exc), 413, hint=FORMAT_HELP)
+        except ReportParseError as exc:
+            return json_error(str(exc), 400, diagnostics=exc.diagnostics, hint=FORMAT_HELP)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return json_error(str(exc) or FORMAT_HELP, 400, hint=FORMAT_HELP)
+        except Exception:
+            LOG.exception("ingest failed")
+            return json_error("Could not read the push payload. " + FORMAT_HELP, 400, hint=FORMAT_HELP)
+        return jsonify(
+            {
+                "ok": True,
+                "request_id": row["id"],
+                "status": "pending",
+                "houses_detected": summary.get("count") or 0,
+                "message": "Queued in OpenPorch Incoming Push Requests awaiting admin approval.",
+            }
+        ), 201
+
+    @app.post("/api/ingest/<token>")
+    def ingest_with_token(token):
+        return handle_ingest(token)
+
+    @app.post("/api/ingest")
+    def ingest_with_header():
+        return handle_ingest("")
 
     @app.post("/api/admin/houses/<house_id>/approve")
     @require_admin

@@ -1,10 +1,43 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [] };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false };
 
   const $ = (id) => document.getElementById(id);
   const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
+  const PET_POLICY_OPTIONS = [
+    "Pets Allowed",
+    "Cats & Dogs Allowed",
+    "Small Dogs Allowed",
+    "Cats Only",
+    "Dogs Only",
+    "No Pets Allowed",
+    "Case-by-Case / Negotiable",
+    "Pets Allowed (Deposit Required)",
+  ];
+  const PET_POLICY_ALIASES = {
+    "pets allowed": "Pets Allowed",
+    "pets allowed.": "Pets Allowed",
+    "yes": "Pets Allowed",
+    "allowed": "Pets Allowed",
+    "pets welcome": "Pets Allowed",
+    "cats & dogs allowed": "Cats & Dogs Allowed",
+    "cats and dogs allowed": "Cats & Dogs Allowed",
+    "small dogs allowed": "Small Dogs Allowed",
+    "cats only": "Cats Only",
+    "cats allowed": "Cats Only",
+    "dogs only": "Dogs Only",
+    "dogs allowed": "Dogs Only",
+    "dogs welcome": "Dogs Only",
+    "no pets": "No Pets Allowed",
+    "no pets allowed": "No Pets Allowed",
+    "none": "No Pets Allowed",
+    "no": "No Pets Allowed",
+    "case-by-case / negotiable": "Case-by-Case / Negotiable",
+    "case-by-case": "Case-by-Case / Negotiable",
+    "negotiable": "Case-by-Case / Negotiable",
+    "pets allowed (deposit required)": "Pets Allowed (Deposit Required)",
+  };
 
   function escapeHtml(value) {
     return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -70,6 +103,8 @@
     setBadge("badge-pending", stats.pending);
     setBadge("badge-apps", stats.new_applications);
     setBadge("badge-chat", stats.unread_chats);
+    setBadge("badge-push", stats.pending_push_requests || 0);
+    setBadge("badge-push-inbox", stats.pending_push_requests || 0);
   }
 
   function switchTab(tab) {
@@ -80,6 +115,7 @@
     document.querySelectorAll(".panel").forEach((panel) => { panel.hidden = true; });
     $("panel-" + tab).hidden = false;
     $("sidebar").classList.remove("open");
+    if (tab === "add") loadPushPanel().catch(() => {});
     if (tab === "pending") loadPending();
     if (tab === "houses") loadHouses();
     if (tab === "applications") loadApps();
@@ -92,6 +128,107 @@
   function fieldValue(house, field) {
     if (field === "amenities") return (house.amenities || []).join(", ");
     return house[field] == null ? "" : house[field];
+  }
+
+  function padDatePart(value) {
+    return String(value).padStart(2, "0");
+  }
+
+  function isoFromDate(date) {
+    if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+    return date.getFullYear() + "-" + padDatePart(date.getMonth() + 1) + "-" + padDatePart(date.getDate());
+  }
+
+  function parseAvailableDate(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return { iso: "", raw: "", kind: "empty" };
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { iso: raw, raw, kind: "date" };
+    const slash = raw.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+    if (slash) {
+      const iso = slash[3] + "-" + padDatePart(slash[1]) + "-" + padDatePart(slash[2]);
+      return { iso, raw, kind: "date" };
+    }
+    if (/^(available now|immediate|now|asap)$/i.test(raw)) return { iso: "", raw, kind: "now" };
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime()) && /[a-z]/i.test(raw) && /\d/.test(raw)) {
+      return { iso: isoFromDate(parsed), raw, kind: "date" };
+    }
+    return { iso: "", raw, kind: "custom" };
+  }
+
+  function matchPetPolicy(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return { choice: "", custom: "", raw: "" };
+    const exact = PET_POLICY_OPTIONS.find((item) => item.toLowerCase() === raw.toLowerCase());
+    if (exact) return { choice: exact, custom: "", raw };
+    const alias = PET_POLICY_ALIASES[raw.toLowerCase()];
+    if (alias) return { choice: alias, custom: "", raw };
+    return { choice: "__custom__", custom: raw, raw };
+  }
+
+  function availableDateFieldHtml(house) {
+    const parsed = parseAvailableDate(fieldValue(house, "available_date"));
+    const note = parsed.kind === "now" || parsed.kind === "custom"
+      ? "Current value: " + parsed.raw
+      : "";
+    return `<label class="field available-date-field"><span>available date</span>
+      <input type="date" data-available-picker value="${escapeHtml(parsed.iso)}" aria-label="Available date">
+      <input type="hidden" name="available_date" value="${escapeHtml(parsed.raw)}">
+      <div class="row available-date-actions">
+        <button class="btn btn-secondary" type="button" data-available-now>Available Now</button>
+        <span class="muted" data-available-note ${note ? "" : "hidden"}>${escapeHtml(note)}</span>
+      </div>
+    </label>`;
+  }
+
+  function petPolicyFieldHtml(house) {
+    const matched = matchPetPolicy(fieldValue(house, "pet_policy"));
+    const options = [`<option value="">Select pet policy</option>`]
+      .concat(PET_POLICY_OPTIONS.map((item) => `<option value="${escapeHtml(item)}"${matched.choice === item ? " selected" : ""}>${escapeHtml(item)}</option>`))
+      .concat([`<option value="__custom__"${matched.choice === "__custom__" ? " selected" : ""}>Custom...</option>`]);
+    return `<label class="field pet-policy-field"><span>pet policy</span>
+      <select name="pet_policy" data-pet-choice>${options.join("")}</select>
+      <input data-pet-custom type="text" value="${escapeHtml(matched.custom)}" placeholder="Enter a custom pet policy" ${matched.choice === "__custom__" ? "" : "hidden"}>
+    </label>`;
+  }
+
+  function openDatePicker(input) {
+    if (!input || input.type !== "date") return;
+    try {
+      if (typeof input.showPicker === "function") input.showPicker();
+    } catch (_err) {
+      input.focus();
+    }
+  }
+
+  function syncAvailableDateField(field, nextValue) {
+    const hidden = field.querySelector('input[name="available_date"]');
+    const picker = field.querySelector("[data-available-picker]");
+    const note = field.querySelector("[data-available-note]");
+    if (hidden) hidden.value = nextValue;
+    if (picker && /^\d{4}-\d{2}-\d{2}$/.test(nextValue)) picker.value = nextValue;
+    if (note) {
+      const parsed = parseAvailableDate(nextValue);
+      const show = parsed.kind === "now" || parsed.kind === "custom";
+      note.hidden = !show;
+      note.textContent = show ? "Current value: " + parsed.raw : "";
+    }
+  }
+
+  function resolvedHouseField(form, field) {
+    if (field === "available_date") {
+      const hidden = form.elements.available_date;
+      return hidden ? hidden.value : "";
+    }
+    if (field === "pet_policy") {
+      const select = form.elements.pet_policy;
+      if (select && select.value === "__custom__") {
+        const custom = form.querySelector("[data-pet-custom]");
+        return custom ? custom.value.trim() : "";
+      }
+      return select ? select.value : "";
+    }
+    return form.elements[field].value;
   }
 
   function rentComparisonRows(house) {
@@ -212,6 +349,8 @@
       </div>
       <form class="editor" data-edit="${house.id}">
         ${HOUSE_FIELDS.map((field) => {
+          if (field === "available_date") return availableDateFieldHtml(house);
+          if (field === "pet_policy") return petPolicyFieldHtml(house);
           const full = ["description", "amenities", "ai_notes", "address"].includes(field) ? " full" : "";
           const tag = ["description", "ai_notes"].includes(field) ? "textarea" : "input";
           return `<label class="field${full}"><span>${field.replaceAll("_", " ")}</span>${
@@ -818,7 +957,7 @@
     const id = form.getAttribute("data-edit");
     const payload = {};
     HOUSE_FIELDS.forEach((field) => {
-      payload[field] = form.elements[field].value;
+      payload[field] = resolvedHouseField(form, field);
     });
     payload.amenities = payload.amenities.split(",").map((item) => item.trim()).filter(Boolean);
     payload.virtual_tour_enabled = Boolean(form.elements.virtual_tour_enabled && form.elements.virtual_tour_enabled.checked && payload.virtual_tour_url);
@@ -842,6 +981,8 @@
       showApp(true);
       await refreshStats();
       await loadPromptTemplate().catch(() => {});
+      await loadPushPanel().catch(() => {});
+      await consumeIncomingPushLink().catch(() => {});
     } catch (err) {
       $("login-error").hidden = false;
       $("login-error").textContent = err.message;
@@ -927,8 +1068,38 @@
     return (template.trim() + "\n\n" + block).trim();
   }
 
+  function promptPushInstructions() {
+    if (!$("prompt-include-push") || !$("prompt-include-push").checked) return "";
+    const config = state.pushConfig || {};
+    const endpoint = config.endpoint_url || "https://realty-api.axionswap.com/api/ingest/<token>";
+    const headerEndpoint = endpoint.replace(/\/api\/ingest\/[^/]+$/, "/api/ingest");
+    const adminBase = (config.admin_push_base_url || "https://quantumprotect.github.io/openporch-homes/admin/").replace(/\/?$/, "/");
+    const mode = (document.querySelector('input[name="prompt_push_mode"]:checked') || {}).value || "webhook";
+    if (mode === "link") {
+      return [
+        "",
+        "OPENPORCH 1-CLICK PUSH DELIVERY",
+        "After you finish the California rental report, keep the exact report text unchanged.",
+        "The only extra content allowed after the report is one clickable Markdown link at the end of your reply:",
+        "[Push these homes to OpenPorch for admin review](" + adminBase + "#push=<url-safe-base64-json>)",
+        "Encode a JSON object as URL-safe Base64 with no padding: {\"report_text\":\"<the exact report>\",\"source_label\":\"<your AI name>\"}.",
+        "If the encoded report is too long for one URL, do not truncate the report. Output the full report clearly so it can be pasted into a public Pastebin/Gist/raw link or directly into OpenPorch Admin.",
+        "Do not claim the homes are published. An OpenPorch admin must Accept or Reject the Incoming Push Request before any house enters Review.",
+      ].join("\n");
+    }
+    return [
+      "",
+      "OPENPORCH DIRECT WEBHOOK PUSH",
+      "After you finish the California rental report, POST the exact formatted report text to:",
+      endpoint,
+      "Use Content-Type: text/plain, or JSON {\"report_text\":\"<the exact report>\",\"source_label\":\"<your AI name>\"}.",
+      "You may also send header X-OpenPorch-Push-Token or Authorization: Bearer <token> to POST " + headerEndpoint + ".",
+      "Do not change the report schema. A successful push only queues Incoming Push Requests. An OpenPorch admin must Accept or Reject before any house enters Review.",
+    ].join("\n");
+  }
+
   function renderPromptLive() {
-    $("prompt-output").value = fillPromptTemplate(promptAddressValues());
+    $("prompt-output").value = (fillPromptTemplate(promptAddressValues()) + promptPushInstructions()).trim();
   }
 
   function setAddressRows(addresses) {
@@ -945,6 +1116,9 @@
   async function loadPromptTemplate() {
     const data = await api("/api/admin/ai-prompt");
     state.promptTemplate = data.template || data.prompt || "";
+    if (!state.pushConfig) {
+      try { state.pushConfig = await api("/api/admin/push-config"); } catch (_err) { state.pushConfig = null; }
+    }
     renderPromptLive();
   }
 
@@ -1409,6 +1583,38 @@
     toggle.checked = hasUrl;
   });
 
+  document.body.addEventListener("click", (event) => {
+    const picker = event.target.closest("[data-available-picker]");
+    if (picker) openDatePicker(picker);
+    const nowBtn = event.target.closest("[data-available-now]");
+    if (nowBtn) {
+      const field = nowBtn.closest(".available-date-field");
+      const pickerInput = field && field.querySelector("[data-available-picker]");
+      if (pickerInput) pickerInput.value = "";
+      if (field) syncAvailableDateField(field, "Available Now");
+    }
+  });
+  document.body.addEventListener("focusin", (event) => {
+    const picker = event.target.closest("[data-available-picker]");
+    if (picker) openDatePicker(picker);
+  });
+  document.body.addEventListener("change", (event) => {
+    const picker = event.target.closest("[data-available-picker]");
+    if (picker) {
+      const field = picker.closest(".available-date-field");
+      if (field) syncAvailableDateField(field, picker.value || "");
+    }
+    const petChoice = event.target.closest("[data-pet-choice]");
+    if (petChoice) {
+      const custom = petChoice.closest(".pet-policy-field") && petChoice.closest(".pet-policy-field").querySelector("[data-pet-custom]");
+      if (!custom) return;
+      const isCustom = petChoice.value === "__custom__";
+      custom.hidden = !isCustom;
+      if (isCustom) custom.focus();
+      else custom.value = "";
+    }
+  });
+
   function publicSiteUrl() {
     if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
       return location.origin + "/";
@@ -1796,6 +2002,223 @@
     }
   });
 
+  function showToast(message) {
+    const toast = $("admin-toast");
+    if (!toast) return;
+    toast.hidden = false;
+    toast.textContent = message;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { toast.hidden = true; }, 5200);
+  }
+
+  function sourceBadgeLabel(sourceType) {
+    if (sourceType === "public_url") return "Public URL";
+    if (sourceType === "prompt_link") return "1-Click Prompt Link";
+    return "AI Webhook";
+  }
+
+  function moneyOrDash(value) {
+    if (value == null || value === "") return "Rent n/a";
+    const number = Number(value);
+    if (!Number.isFinite(number)) return String(value);
+    return "$" + Math.round(number).toLocaleString() + "/mo";
+  }
+
+  function renderPushInbox() {
+    const inbox = $("push-inbox");
+    const rows = state.pushRequests || [];
+    if (!rows.length) {
+      inbox.innerHTML = `<p class="muted">No ${escapeHtml(state.pushFilter === "all" ? "" : state.pushFilter + " ")}push requests yet.</p>`;
+      return;
+    }
+    inbox.innerHTML = rows.map((item) => {
+      const houses = item.houses || (item.parsed_summary && item.parsed_summary.houses) || [];
+      const pending = item.status === "pending";
+      return `<article class="push-card" data-push-id="${escapeHtml(item.id)}">
+        <div class="push-card-head">
+          <div>
+            <span class="push-source-badge">${escapeHtml(sourceBadgeLabel(item.source_type))}</span>
+            <strong>${escapeHtml(item.source_label || "Incoming push")}</strong>
+            <div class="muted">${escapeHtml(formatStamp(item.created_at) || item.created_at || "")}${item.source_url ? " · " + escapeHtml(item.source_url) : ""}</div>
+          </div>
+          <div class="muted">${houses.length} house${houses.length === 1 ? "" : "s"} · ${escapeHtml(item.status)}</div>
+        </div>
+        ${houses.map((house) => `<details class="push-house">
+          <summary>${escapeHtml(house.address || house.title || "Parsed house")} · ${escapeHtml(moneyOrDash(house.rent_price))}${house.is_duplicate ? ' <span class="duplicate-badge">Duplicate</span>' : ""}</summary>
+          <div class="muted">${escapeHtml([house.beds != null ? house.beds + " bd" : "", house.baths != null ? house.baths + " ba" : "", (house.photo_count || 0) + " photo URL" + ((house.photo_count || 0) === 1 ? "" : "s")].filter(Boolean).join(" · "))}</div>
+          ${house.duplicate_warning ? `<div class="muted">${escapeHtml(house.duplicate_warning)}</div>` : ""}
+        </details>`).join("")}
+        ${item.note ? `<p class="muted">Note: ${escapeHtml(item.note)}</p>` : ""}
+        <div class="row">
+          ${pending ? `<button class="btn btn-primary" type="button" data-push-accept="${escapeHtml(item.id)}">Accept to Review</button>
+          <button class="btn btn-danger" type="button" data-push-reject="${escapeHtml(item.id)}">Reject</button>` : ""}
+          <button class="btn btn-secondary" type="button" data-push-delete="${escapeHtml(item.id)}">Delete</button>
+        </div>
+      </article>`;
+    }).join("");
+  }
+
+  async function loadPushConfig() {
+    const data = await api("/api/admin/push-config");
+    state.pushConfig = data;
+    $("push-endpoint").value = data.endpoint_url || "";
+    $("push-enabled").checked = !!data.enabled;
+    renderPromptLive();
+    return data;
+  }
+
+  async function loadPushRequests() {
+    const data = await api("/api/admin/push-requests?status=" + encodeURIComponent(state.pushFilter || "pending"));
+    state.pushRequests = data.requests || [];
+    setBadge("badge-push", data.pending_count || 0);
+    setBadge("badge-push-inbox", data.pending_count || 0);
+    renderPushInbox();
+    return data;
+  }
+
+  async function loadPushPanel() {
+    if (!$("incoming-push")) return;
+    await loadPushConfig();
+    await loadPushRequests();
+  }
+
+  function currentPushParam() {
+    const hash = (location.hash || "").replace(/^#/, "");
+    if (hash.startsWith("push=")) return hash.slice(5);
+    const query = new URLSearchParams(location.search || "");
+    return query.get("push") || "";
+  }
+
+  function clearPushParam() {
+    const url = new URL(location.href);
+    url.searchParams.delete("push");
+    if ((url.hash || "").replace(/^#/, "").startsWith("push=")) url.hash = "";
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+
+  async function consumeIncomingPushLink() {
+    const raw = currentPushParam();
+    if (!raw || !state.token || state.consumingPush) return;
+    state.consumingPush = true;
+    try {
+      switchTab("add");
+      const data = await api("/api/admin/push-requests/from-link", {
+        method: "POST",
+        body: JSON.stringify({ push: raw }),
+      });
+      clearPushParam();
+      state.pushFilter = "pending";
+      document.querySelectorAll("[data-push-filter]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.getAttribute("data-push-filter") === "pending" ? "true" : "false");
+      });
+      await loadPushPanel();
+      await refreshStats();
+      const inbox = $("incoming-push");
+      if (inbox) inbox.scrollIntoView({ behavior: "smooth", block: "start" });
+      showToast("Queued " + (data.houses_detected || 0) + " house" + ((data.houses_detected || 0) === 1 ? "" : "s") + " in Incoming Push Requests. Click Accept to Review or Reject.");
+    } catch (err) {
+      showToast(err.message || "Could not queue that push link.");
+    } finally {
+      state.consumingPush = false;
+    }
+  }
+
+  $("push-copy-endpoint").addEventListener("click", async () => {
+    const value = $("push-endpoint").value;
+    try {
+      await navigator.clipboard.writeText(value);
+      $("push-config-status").textContent = "Endpoint URL copied.";
+    } catch (_err) {
+      $("push-endpoint").focus();
+      $("push-endpoint").select();
+      $("push-config-status").textContent = "Clipboard access was blocked. The URL is selected so you can copy it.";
+    }
+  });
+  $("push-enabled").addEventListener("change", async () => {
+    try {
+      await api("/api/admin/push-config", { method: "POST", body: JSON.stringify({ enabled: $("push-enabled").checked }) });
+      await loadPushConfig();
+      $("push-config-status").textContent = $("push-enabled").checked ? "Incoming Push is enabled." : "Incoming Push is disabled.";
+    } catch (err) {
+      $("push-config-status").textContent = err.message;
+    }
+  });
+  $("push-rotate-token").addEventListener("click", async () => {
+    if (!confirm("Rotate the push token now? The old ingest URL will stop working immediately.")) return;
+    try {
+      await api("/api/admin/push-config", { method: "POST", body: JSON.stringify({ rotate: true }) });
+      await loadPushConfig();
+      $("push-config-status").textContent = "Push token rotated. Copy the new endpoint URL.";
+    } catch (err) {
+      $("push-config-status").textContent = err.message;
+    }
+  });
+  $("push-fetch-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("push-fetch-status").textContent = "Pulling report…";
+    try {
+      const data = await api("/api/admin/push-requests/fetch-url", {
+        method: "POST",
+        body: JSON.stringify({ url: $("push-fetch-url").value.trim() }),
+      });
+      $("push-fetch-status").textContent = "Queued " + data.houses_detected + " house" + (data.houses_detected === 1 ? "" : "s") + " for Accept or Reject.";
+      $("push-fetch-url").value = "";
+      state.pushFilter = "pending";
+      await loadPushRequests();
+      await refreshStats();
+    } catch (err) {
+      $("push-fetch-status").textContent = err.message;
+    }
+  });
+  $("push-filter-tabs").addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-push-filter]");
+    if (!btn) return;
+    state.pushFilter = btn.getAttribute("data-push-filter");
+    document.querySelectorAll("[data-push-filter]").forEach((item) => {
+      item.setAttribute("aria-pressed", item === btn ? "true" : "false");
+    });
+    loadPushRequests().catch((err) => { $("push-inbox").innerHTML = `<p class="err">${escapeHtml(err.message)}</p>`; });
+  });
+  $("push-inbox").addEventListener("click", async (event) => {
+    const accept = event.target.closest("[data-push-accept]");
+    const reject = event.target.closest("[data-push-reject]");
+    const remove = event.target.closest("[data-push-delete]");
+    try {
+      if (accept) {
+        const data = await api("/api/admin/push-requests/" + accept.getAttribute("data-push-accept") + "/accept", {
+          method: "POST",
+          body: JSON.stringify({ skip_duplicates: $("push-skip-duplicates").checked }),
+        });
+        showToast((data.count || 0) + " house" + ((data.count || 0) === 1 ? "" : "s") + " accepted into Pending Review.");
+        await loadPushRequests();
+        await refreshStats();
+      } else if (reject) {
+        const note = prompt("Optional reject note", "") || "";
+        await api("/api/admin/push-requests/" + reject.getAttribute("data-push-reject") + "/reject", {
+          method: "POST",
+          body: JSON.stringify({ note }),
+        });
+        showToast("Push request rejected. No houses were added.");
+        await loadPushRequests();
+        await refreshStats();
+      } else if (remove) {
+        if (!confirm("Delete this push request record?")) return;
+        await api("/api/admin/push-requests/" + remove.getAttribute("data-push-delete"), { method: "DELETE" });
+        await loadPushRequests();
+        await refreshStats();
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  $("prompt-include-push").addEventListener("change", () => {
+    $("prompt-push-options").hidden = !$("prompt-include-push").checked;
+    renderPromptLive();
+  });
+  document.querySelectorAll('input[name="prompt_push_mode"]').forEach((input) => {
+    input.addEventListener("change", renderPromptLive);
+  });
+
   async function boot() {
     if (!state.token) {
       showApp(false);
@@ -1805,9 +2228,12 @@
       await refreshStats();
       showApp(true);
       await loadPromptTemplate().catch(() => {});
+      await loadPushPanel().catch(() => {});
+      await consumeIncomingPushLink().catch(() => {});
       state.chatTimer = setInterval(() => {
         refreshStats().catch(() => {});
         if (state.tab === "chat") loadThreads().catch(() => {});
+        if (state.tab === "add") loadPushRequests().catch(() => {});
       }, 3000);
     } catch (_err) {
       logout();

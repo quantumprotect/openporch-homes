@@ -234,6 +234,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .prompt-copy-row { margin: 4px 0 8px; }
 .import-panel { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 6px; display: grid; gap: 8px; }
 .tour-toggle { align-items: center; }
+.available-date-actions { margin-top: 2px; }
+.available-date-field input[type="date"],
+.pet-policy-field select,
+.pet-policy-field input[data-pet-custom] {
+  min-height: 42px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  background: #fff;
+}
+.pet-policy-field input[data-pet-custom] { margin-top: 6px; }
 .no-images-badge {
   display: inline-flex;
   margin-top: 6px;
@@ -521,6 +532,37 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .app-file-card a { font-weight: 600; color: var(--blue); text-decoration: none; }
 .app-file-card a:hover { text-decoration: underline; }
 .app-select { margin-top: 2px; }
+
+.incoming-push h4 { margin: 14px 0 8px; }
+.push-heading { justify-content: space-between; }
+.push-config, .push-fetch { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+.push-prompt-options { display: grid; gap: 4px; margin: 0 0 8px; }
+.push-inbox { display: grid; gap: 12px; margin-top: 10px; }
+.push-card { border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px; background: #fff; display: grid; gap: 8px; }
+.push-card-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; }
+.push-source-badge, .duplicate-badge {
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.push-source-badge { background: var(--blue-soft); color: var(--blue); }
+.duplicate-badge { background: #f8e4dc; color: #8a3324; }
+.push-house { border-top: 1px solid var(--border); padding-top: 8px; display: grid; gap: 4px; }
+.push-house summary { cursor: pointer; font-weight: 600; }
+.admin-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 40;
+  max-width: min(420px, calc(100vw - 32px));
+  background: #2C211C;
+  color: #fff;
+  padding: 12px 14px;
+  border-radius: 12px;
+  box-shadow: 0 12px 30px -16px rgba(44, 33, 28, 0.55);
+}
 
 @media (max-width: 1100px) {
   .builder-layout { grid-template-columns: 1fr; }

@@ -44,7 +44,7 @@
         <img src="../logo.svg" alt="">
         <div><strong>Openporch Homes</strong><span>Admin</span></div>
       </div>
-      <button class="tab" type="button" data-tab="add" aria-current="page">Add Houses</button>
+      <button class="tab" type="button" data-tab="add" aria-current="page">Add Houses <span class="badge" id="badge-push" hidden>0</span></button>
       <button class="tab" type="button" data-tab="pending">Pending Review <span class="badge" id="badge-pending" hidden>0</span></button>
       <button class="tab" type="button" data-tab="houses">Houses List</button>
       <button class="tab" type="button" data-tab="applications">Applications <span class="badge" id="badge-apps" hidden>0</span></button>
@@ -65,7 +65,7 @@
 
       <section class="panel" id="panel-add">
         <h2>Add houses</h2>
-        <p class="lead">Look up a California address with Gemini, build a copyable AI prompt, import a `.txt` rental report or JSON, or create a blank listing. New imports land in Pending Review unless you send them to the house list.</p>
+        <p class="lead">Look up a California address with Gemini, build a copyable AI prompt, import a `.txt` rental report or JSON, queue an Incoming Push, or create a blank listing. New imports land in Pending Review unless you send them to the house list. Incoming Push stays in this inbox until you Accept or Reject it.</p>
         <div class="grid-2">
           <form class="card" id="lookup-form">
             <h3>Single address lookup</h3>
@@ -82,6 +82,40 @@
             <p class="muted" id="batch-status"></p>
           </form>
         </div>
+        <div class="card incoming-push" id="incoming-push">
+          <div class="row push-heading">
+            <h3>Incoming Push Requests <span class="badge" id="badge-push-inbox" hidden>0</span></h3>
+          </div>
+          <p class="lead">Any AI can send a rental report here. Houses stay out of Pending Review until you click Accept. Reject keeps the report in history without adding homes.</p>
+          <div class="push-config">
+            <h4>Push endpoint and token</h4>
+            <label class="field"><span>POST endpoint</span><input id="push-endpoint" readonly></label>
+            <div class="row">
+              <button class="btn btn-secondary" type="button" id="push-copy-endpoint">Copy URL</button>
+              <button class="btn btn-secondary" type="button" id="push-rotate-token">Rotate Token</button>
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="push-enabled">
+              <span class="switch" aria-hidden="true"></span>
+              <span>Enable Incoming Push</span>
+            </label>
+            <p class="muted" id="push-config-status"></p>
+          </div>
+          <form class="push-fetch" id="push-fetch-form">
+            <h4>Import from public URL</h4>
+            <label class="field"><span>Pastebin, GitHub Gist, dpaste, or any public raw text/JSON link</span><input id="push-fetch-url" type="url" placeholder="https://pastebin.com/raw/..." required></label>
+            <button class="btn btn-secondary" type="submit">Pull from Link</button>
+            <p class="muted" id="push-fetch-status"></p>
+          </form>
+          <div class="row import-tabs" id="push-filter-tabs">
+            <button class="chip" type="button" data-push-filter="pending" aria-pressed="true">Pending</button>
+            <button class="chip" type="button" data-push-filter="accepted" aria-pressed="false">Accepted</button>
+            <button class="chip" type="button" data-push-filter="rejected" aria-pressed="false">Rejected</button>
+            <button class="chip" type="button" data-push-filter="all" aria-pressed="false">History</button>
+          </div>
+          <label class="choice"><input type="checkbox" id="push-skip-duplicates" checked> Skip duplicate addresses when accepting</label>
+          <div class="push-inbox" id="push-inbox"></div>
+        </div>
         <div class="card prompt-builder" id="prompt-card">
           <h3>Copyable Prompt Builder</h3>
           <p class="lead">Paste a California address, or add more addresses. The complete California Rental Report prompt updates live with numbered addresses, ready to copy into any AI. The prompt asks each lookup to report the official rent — typically Zillow, Redfin, Rent.com, or the top real estate website — record other sites’ rents, and collect accurate photo URLs from one source only, preferring Zillow, then Redfin, then Rent.com.</p>
@@ -94,6 +128,15 @@
             <button class="btn btn-secondary" type="button" id="prompt-add-address">+ Add another address</button>
           </div>
           <label class="field"><span>Or paste multiple addresses, one per line</span><textarea id="prompt-addresses" placeholder="123 Main St, Oakland, CA&#10;88 Willow St, San Jose, CA"></textarea></label>
+          <label class="switch-row">
+            <input type="checkbox" id="prompt-include-push">
+            <span class="switch" aria-hidden="true"></span>
+            <span>Include AI Push-to-OpenPorch instructions</span>
+          </label>
+          <div class="push-prompt-options" id="prompt-push-options" hidden>
+            <label class="choice"><input type="radio" name="prompt_push_mode" value="webhook" checked> Direct Webhook Push (for AIs with internet/HTTP/tool access)</label>
+            <label class="choice"><input type="radio" name="prompt_push_mode" value="link"> 1-Click Push Link (for standard chat AIs like ChatGPT, Gemini, Claude, Grok, Perplexity)</label>
+          </div>
           <label class="field"><span>Complete prompt</span><textarea id="prompt-output" readonly></textarea></label>
           <div class="row prompt-copy-row">
             <button class="btn btn-primary" type="button" id="prompt-copy">Copy Prompt</button>
@@ -429,6 +472,8 @@
       <div id="app-detail-body"></div>
     </div>
   </div>
+
+  <div class="admin-toast" id="admin-toast" hidden></div>
 
   <script src="../config.js"></script>
   <script src="../admin.js"></script>
