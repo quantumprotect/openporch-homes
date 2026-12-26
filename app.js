@@ -1112,11 +1112,29 @@
     }
   });
 
+  function closeMobileNav() {
+    const nav = $("site-nav");
+    nav.classList.remove("open");
+    $("nav-toggle").setAttribute("aria-expanded", "false");
+  }
   $("nav-toggle").addEventListener("click", () => {
     const nav = $("site-nav");
     const open = !nav.classList.contains("open");
     nav.classList.toggle("open", open);
     $("nav-toggle").setAttribute("aria-expanded", String(open));
+  });
+  $("site-nav").addEventListener("click", (event) => {
+    if (event.target.closest("a, button")) closeMobileNav();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!$("lightbox").hidden) closeOverlay($("lightbox"));
+    else if (!$("detail-modal").hidden) closeOverlay($("detail-modal"));
+    else if (!$("apply-modal").hidden) closeOverlay($("apply-modal"));
+    else if (!$("auth-modal").hidden) closeOverlay($("auth-modal"));
+    else if (!$("filter-drawer").hidden) closeOverlay($("filter-drawer"));
+    else if (!$("chat-panel").hidden) closeChat();
+    else closeMobileNav();
   });
   $("saved-link").addEventListener("click", () => {
     state.filters.saved = true;

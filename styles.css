@@ -230,6 +230,7 @@ input, select, textarea { caret-color: var(--terracotta); }
 }
 
 .section { padding: 56px 0 12px; }
+#listings, #areas, #apply, #contact, #featured { scroll-margin-top: calc(var(--header-h) + 16px); }
 .section-head { margin-bottom: 22px; }
 .section h2, .toolbar h2 { margin: 0 0 8px; font-size: 1.7rem; letter-spacing: -0.03em; }
 .section .lead, .lead { color: var(--muted); margin: 0 0 20px; max-width: 64ch; }
@@ -615,7 +616,9 @@ input, select, textarea { caret-color: var(--terracotta); }
 .modal-card {
   width: min(920px, 100%);
   max-height: min(92vh, 920px);
-  overflow: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border-radius: var(--r-lg);
   border: 1px solid var(--border);
@@ -623,6 +626,10 @@ input, select, textarea { caret-color: var(--terracotta); }
   transition: transform 0.28s var(--ease);
 }
 .modal.is-open .modal-card { transform: none; }
+#detail-content, .apply-body, .auth-body {
+  overflow: auto;
+  min-height: 0;
+}
 .modal-head, .drawer-head, .chat-head {
   display: flex;
   justify-content: space-between;
@@ -632,6 +639,8 @@ input, select, textarea { caret-color: var(--terracotta); }
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
+  z-index: 2;
+  flex: 0 0 auto;
   background: var(--surface);
 }
 .icon-btn {
@@ -718,6 +727,7 @@ input, select, textarea { caret-color: var(--terracotta); }
   transition: transform 0.18s var(--ease), background 0.18s var(--ease);
 }
 .chat-launch:hover { transform: translateY(-2px); background: var(--terracotta-hover); }
+.chat-launch-short { display: none; }
 .chat-panel {
   position: fixed;
   right: 16px;
@@ -793,7 +803,17 @@ input, select, textarea { caret-color: var(--terracotta); }
     height: min(78vh, 640px);
     border-radius: 16px 16px 0 0;
   }
-  .chat-launch { bottom: 12px; right: 12px; }
-  body { padding-bottom: 84px; }
+  .chat-launch {
+    bottom: 12px;
+    right: 12px;
+    min-height: 44px;
+    padding: 0 14px;
+  }
+  .chat-launch-full { display: none; }
+  .chat-launch-short { display: inline; }
+  body { padding-bottom: 88px; }
+  .card-body { padding-bottom: 18px; }
+  .grid { padding-bottom: 88px; }
+  .card { scroll-margin-bottom: 72px; }
   .renter-chip { width: 100%; justify-content: space-between; }
 }
