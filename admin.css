@@ -295,6 +295,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .photo-actions .btn { min-height: 34px; padding: 0 8px; font-size: 0.82rem; }
 .photo-add { display: grid; gap: 8px; }
 .photo-add textarea { min-height: 72px; }
+.rent-compare-editor { display: grid; gap: 10px; }
+.rent-compare-rows { display: grid; gap: 8px; }
+.rent-compare-row {
+  display: grid;
+  grid-template-columns: 1.1fr 0.8fr 1.4fr auto;
+  gap: 8px;
+  align-items: end;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: #fff;
+}
+.rent-compare-row .btn { min-height: 44px; }
+@media (max-width: 860px) {
+  .rent-compare-row { grid-template-columns: 1fr; }
+}
 .editor {
   display: grid;
   grid-template-columns: 1fr 1fr;

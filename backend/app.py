@@ -39,7 +39,9 @@ from rental_report import (
     load_prompt_template,
     looks_like_rental_report,
     parse_json_houses,
+    parse_rent_comparisons,
     parse_rental_report,
+    rent_comparisons_from_fields,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -572,6 +574,9 @@ def public_house(row, include_private=False):
         "featured": "Featured" in amenities,
         "area": area_for_house(row["city"], row["neighborhood"]),
         "view_count": int(row["view_count"] or 0) if "view_count" in row.keys() else 0,
+        "rent_comparisons": parse_rent_comparisons(
+            row["rent_comparisons_json"] if "rent_comparisons_json" in row.keys() else "[]"
+        ),
     }
     if include_private:
         data["ai_notes"] = row["ai_notes"]
@@ -719,7 +724,8 @@ def create_app(test_config=None):
                 status TEXT NOT NULL DEFAULT 'pending',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                view_count INTEGER NOT NULL DEFAULT 0
+                view_count INTEGER NOT NULL DEFAULT 0,
+                rent_comparisons_json TEXT NOT NULL DEFAULT '[]'
             );
             CREATE TABLE IF NOT EXISTS applications (
                 id TEXT PRIMARY KEY,
@@ -856,6 +862,8 @@ def create_app(test_config=None):
                 WHERE virtual_tour_url LIKE 'http://%' OR virtual_tour_url LIKE 'https://%'
                 """
             )
+        if "rent_comparisons_json" not in columns:
+            conn.execute("ALTER TABLE houses ADD COLUMN rent_comparisons_json TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
         conn.close()
 
@@ -1531,6 +1539,7 @@ def create_app(test_config=None):
             ),
             "photo_urls": photo_urls,
             "ai_notes": as_text(data.get("ai_notes")),
+            "rent_comparisons": rent_comparisons_from_fields(data),
         }
 
     def insert_house(fields, status="pending"):
@@ -1543,8 +1552,8 @@ def create_app(test_config=None):
                 id, title, address, city, state, zip_code, neighborhood, rent_price, deposit,
                 beds, baths, sqft, property_type, year_built, available_date, pet_policy, parking,
                 lease_term, description, amenities, zillow_url, virtual_tour_url, virtual_tour_enabled, photos, photo_urls,
-                ai_notes, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ai_notes, rent_comparisons_json, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 house_id,
@@ -1576,6 +1585,7 @@ def create_app(test_config=None):
                 json.dumps(photos),
                 json.dumps(fields.get("photo_urls") or []),
                 fields.get("ai_notes") or "",
+                json.dumps(parse_rent_comparisons(fields.get("rent_comparisons"))),
                 status,
                 now,
                 now,
@@ -1614,6 +1624,8 @@ def create_app(test_config=None):
                 updates["virtual_tour_enabled"] = tour_flag_enabled(requested, next_url)
         if "photos" in payload and isinstance(payload["photos"], list):
             updates["photos"] = json.dumps(payload["photos"])
+        if "rent_comparisons" in payload or "OTHER_SITE_RENT_PRICES" in payload or "COMPETITOR_RENT_PRICES" in payload:
+            updates["rent_comparisons_json"] = json.dumps(rent_comparisons_from_fields(payload))
         if not updates:
             return row
         updates["updated_at"] = utc_now()
@@ -2159,6 +2171,7 @@ def create_app(test_config=None):
         fields["state"] = as_text(payload.get("state")) or "CA"
         fields["photos"] = []
         fields["photo_urls"] = as_url_list(payload.get("photo_urls"))
+        fields["rent_comparisons"] = rent_comparisons_from_fields(payload)
         row = insert_house(fields, status=status)
         return jsonify({"ok": True, "house": public_house(row, include_private=True)}), 201
 

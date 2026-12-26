@@ -230,7 +230,7 @@ input, select, textarea { caret-color: var(--terracotta); }
 }
 
 .section { padding: 56px 0 12px; }
-#listings, #areas, #apply, #contact, #featured { scroll-margin-top: calc(var(--header-h) + 16px); }
+#listings, #areas, #apply, #contact, #featured, #owner-rent { scroll-margin-top: calc(var(--header-h) + 16px); }
 .section-head { margin-bottom: 22px; }
 .section h2, .toolbar h2 { margin: 0 0 8px; font-size: 1.7rem; letter-spacing: -0.03em; }
 .section .lead, .lead { color: var(--muted); margin: 0 0 20px; max-width: 64ch; }
@@ -461,6 +461,7 @@ input, select, textarea { caret-color: var(--terracotta); }
 .renter-chip .linkish { flex: 0 0 auto; }
 .auth-card { width: min(480px, 100%); }
 #save-auth-modal, #saved-modal { z-index: 90; }
+#compare-rent-modal { z-index: 88; }
 .saved-item { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--border); }
 .auth-body { padding: 16px; display: grid; gap: 14px; }
 .auth-tabs { display: flex; gap: 8px; }
@@ -844,6 +845,113 @@ input, select, textarea { caret-color: var(--terracotta); }
   .renter-chip { width: 100%; justify-content: space-between; }
 }
 
+.owner-rent {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 28px;
+  align-items: start;
+  padding: 28px 30px;
+  background:
+    linear-gradient(160deg, var(--surface) 0%, var(--amber-soft) 120%);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  box-shadow: var(--shadow-pop);
+}
+.owner-rent-copy { display: grid; gap: 12px; }
+.owner-rent h2 {
+  margin: 0;
+  font-size: clamp(1.55rem, 2.6vw, 2.05rem);
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+.owner-rent p {
+  margin: 0;
+  color: var(--muted);
+  max-width: 58ch;
+  font-size: 1.05rem;
+}
+.owner-rent-points {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.owner-rent-points li {
+  background: rgba(255, 249, 242, 0.82);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 4px;
+}
+.owner-rent-points strong { letter-spacing: -0.02em; }
+.owner-rent-points span { color: var(--muted); font-size: 0.94rem; }
+
+.btn-compare {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  margin: 4px 0 0;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--teal);
+  background: var(--teal-soft);
+  color: var(--teal);
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-compare:hover { background: #cfe4e1; }
+.detail-actions .btn-compare { margin: 0; min-height: 44px; }
+
+.compare-rent-card { width: min(640px, 100%); }
+.compare-rent-body { padding: 18px 16px 22px; display: grid; gap: 16px; overflow: auto; }
+.compare-hero {
+  display: grid;
+  gap: 8px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--teal-soft);
+  border: 1px solid #b7d8d4;
+}
+.compare-hero .meta { color: var(--teal); font-weight: 700; }
+.compare-hero .price { font-size: 1.85rem; }
+.compare-save {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+.compare-list { display: grid; gap: 8px; }
+.compare-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.compare-row strong { display: block; }
+.compare-row .meta { font-size: 0.88rem; }
+.compare-row b { font-size: 1.1rem; letter-spacing: -0.02em; }
+.compare-empty {
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.compare-empty p { margin: 0; }
+
 .holiday-offer-wrap { padding: 28px 0 8px; }
 .holiday-offer {
   position: relative;
@@ -1013,6 +1121,29 @@ html[data-theme="christmas"] .tour-banner { background: #e7f0eb; border-color: #
 html[data-theme="christmas"] .chat-launch { background: #1F4D3A; }
 html[data-theme="christmas"] .chat-launch:hover { background: #16382A; }
 html[data-theme="christmas"] .bubble.applicant { background: #1F4D3A; }
+html[data-theme="christmas"] .owner-rent {
+  background: linear-gradient(160deg, var(--surface) 0%, #F3E6C4 120%);
+  border-color: rgba(196, 161, 90, 0.45);
+}
+html[data-theme="christmas"] .owner-rent-points li {
+  background: rgba(251, 247, 240, 0.9);
+  border-color: #d8cba8;
+}
+html[data-theme="christmas"] .btn-compare {
+  border-color: #1F4D3A;
+  background: #DCE8E1;
+  color: #1F4D3A;
+}
+html[data-theme="christmas"] .btn-compare:hover { background: #cfe0d6; }
+html[data-theme="christmas"] .compare-hero {
+  background: #DCE8E1;
+  border-color: #b7cfc4;
+}
+html[data-theme="christmas"] .compare-hero .meta { color: #1F4D3A; }
+html[data-theme="christmas"] .compare-save {
+  background: #E2EDE6;
+  color: #2C5A42;
+}
 html[data-theme="christmas"] .holiday-offer {
   background:
     linear-gradient(135deg, rgba(251, 247, 240, 0.86), rgba(243, 230, 196, 0.7) 46%, rgba(220, 232, 225, 0.72));
@@ -1040,6 +1171,7 @@ html[data-theme="christmas"] .hero-areas .chip[aria-pressed="true"] {
 }
 
 @media (max-width: 860px) {
+  .owner-rent { grid-template-columns: 1fr; padding: 22px 18px; }
   .holiday-offer { grid-template-columns: 1fr; }
   .holiday-offer-actions { justify-content: flex-start; }
 }
