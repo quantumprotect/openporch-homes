@@ -368,6 +368,7 @@
         <div class="meta">${escapeHtml([house.neighborhood, house.city, house.zip_code].filter(Boolean).join(" · "))}</div>
         <div class="meta">${house.beds ?? "–"} bd · ${house.baths ?? "–"} ba · ${house.sqft ? house.sqft + " sqft" : "Sqft n/a"} · ${escapeHtml(house.property_type || "Home")}</div>
         ${house.has_virtual_tour ? `<a class="btn btn-tour" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener" data-tour-link="${house.id}">Open 3D Tour</a>` : ""}
+        <button class="btn-compare" type="button" data-compare-rent="${house.id}">Compare Rent</button>
         <div class="card-actions phone-reveal" data-phone-house="${house.id}"></div>
       </div>
     </article>`;
@@ -589,6 +590,52 @@
     else setTimeout(finish, 240);
   }
 
+  function rentComparisons(house) {
+    return Array.isArray(house && house.rent_comparisons) ? house.rent_comparisons.filter((item) => item && item.source && item.price != null) : [];
+  }
+
+  function lowestOtherRent(house) {
+    const prices = rentComparisons(house).map((item) => Number(item.price)).filter((value) => Number.isFinite(value));
+    return prices.length ? Math.min(...prices) : null;
+  }
+
+  function openCompareRent(house) {
+    if (!house) return;
+    const others = rentComparisons(house);
+    const ours = house.rent_price;
+    const lowest = lowestOtherRent(house);
+    const savings = ours != null && lowest != null && Number(ours) < lowest ? lowest - Number(ours) : 0;
+    $("compare-rent-title").textContent = "Compare Rent";
+    $("compare-rent-content").innerHTML = `
+      <p class="lead">${escapeHtml(house.title || house.address)}${house.city ? " · " + escapeHtml(house.city) : ""}</p>
+      <div class="compare-hero">
+        <span class="meta">OpenPorch Owner-Listed Rent Price</span>
+        <div class="price">${money(ours)}<span class="meta"> / month</span></div>
+        ${savings > 0 ? `<span class="compare-save">Save ${money(savings)} / month vs. the lowest other listed rent</span>` : ""}
+      </div>
+      ${others.length ? `<div class="compare-list">${others.map((item) => {
+        const diff = ours != null && item.price != null ? Number(item.price) - Number(ours) : null;
+        const note = diff == null ? "" : (diff > 0 ? money(diff) + " higher than Openporch" : (diff < 0 ? money(Math.abs(diff)) + " lower than Openporch" : "Same as Openporch"));
+        const link = item.url ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener">View listing</a>` : "";
+        return `<div class="compare-row">
+          <div>
+            <strong>${escapeHtml(item.source)}</strong>
+            <div class="meta">${escapeHtml(note)}</div>
+            ${link}
+          </div>
+          <b>${money(item.price)}<span class="meta"> / mo</span></b>
+        </div>`;
+      }).join("")}</div>` : `<div class="compare-empty"><p>Openporch Homes lists this house at the owner-negotiated rent. No external rental website prices were found for comparison yet.</p></div>`}
+    `;
+    openOverlay($("compare-rent-modal"));
+  }
+
+  function findHouseById(houseId) {
+    return state.houses.find((item) => item.id === houseId)
+      || (state.showcase || []).find((item) => item.id === houseId)
+      || (state.detail && state.detail.id === houseId ? state.detail : null);
+  }
+
   function openDetail(house) {
     state.detail = house;
     state.photoIndex = 0;
@@ -617,6 +664,7 @@
       </div>
       <div class="detail-body">
         <div class="price">${money(house.rent_price)} / month</div>
+        <button class="btn-compare" type="button" data-compare-rent="${house.id}">Compare Rent</button>
         <div>${escapeHtml(house.address)}, ${escapeHtml(house.city)}, ${escapeHtml(house.state)} ${escapeHtml(house.zip_code)}</div>
         <div class="facts">
           <div class="fact"><span class="meta">Beds</span><b>${house.beds ?? "–"}</b></div>
@@ -638,6 +686,7 @@
         </div>
         <div class="detail-actions">
           <button class="btn btn-secondary" type="button" data-fav="${house.id}" aria-pressed="${state.favorites.has(house.id)}">${state.favorites.has(house.id) ? "Saved" : "Save"}</button>
+          <button class="btn-compare" type="button" data-compare-rent="${house.id}">Compare Rent</button>
           ${house.has_virtual_tour ? `<a class="btn btn-primary" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener">Open Virtual Tour</a>` : ""}
           <a class="btn btn-secondary" href="${mapsLink(house)}" target="_blank" rel="noopener">Google Maps</a>
           <button class="btn btn-primary" type="button" id="detail-apply">Apply Now</button>
@@ -1014,6 +1063,12 @@
       event.stopPropagation();
       return;
     }
+    const compareBtn = event.target.closest("[data-compare-rent]");
+    if (compareBtn) {
+      event.stopPropagation();
+      openCompareRent(findHouseById(compareBtn.getAttribute("data-compare-rent")));
+      return;
+    }
     const areaBtn = event.target.closest("[data-area]");
     if (areaBtn) {
       setArea(areaBtn.getAttribute("data-area"));
@@ -1109,6 +1164,8 @@
 
   $("detail-close").addEventListener("click", () => closeOverlay($("detail-modal")));
   $("detail-modal").addEventListener("click", (event) => { if (event.target.id === "detail-modal") closeOverlay($("detail-modal")); });
+  $("compare-rent-close").addEventListener("click", () => closeOverlay($("compare-rent-modal")));
+  $("compare-rent-modal").addEventListener("click", (event) => { if (event.target.id === "compare-rent-modal") closeOverlay($("compare-rent-modal")); });
   $("lightbox").addEventListener("click", () => closeOverlay($("lightbox")));
   $("auth-close").addEventListener("click", () => closeOverlay($("auth-modal")));
   $("auth-modal").addEventListener("click", (event) => { if (event.target.id === "auth-modal") closeOverlay($("auth-modal")); });
@@ -1327,6 +1384,7 @@
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if (!$("lightbox").hidden) closeOverlay($("lightbox"));
+    else if (!$("compare-rent-modal").hidden) closeOverlay($("compare-rent-modal"));
     else if (!$("detail-modal").hidden) closeOverlay($("detail-modal"));
     else if (!$("apply-modal").hidden) closeOverlay($("apply-modal"));
     else if (!$("auth-modal").hidden) closeOverlay($("auth-modal"));

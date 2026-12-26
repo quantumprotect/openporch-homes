@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Openporch Homes — California Rentals</title>
   <meta name="description" content="Browse California residential rentals with Openporch Homes. Search homes, save favorites, apply online, and chat with an agent.">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -132,6 +134,29 @@
           <a class="btn btn-primary" href="#listings">Browse homes</a>
           <button class="btn btn-secondary" type="button" data-holiday-apply>Apply</button>
         </div>
+      </article>
+    </section>
+
+    <section class="section wrap reveal" id="owner-rent">
+      <article class="owner-rent">
+        <div class="owner-rent-copy">
+          <h2>Owner's Listed Rent Price</h2>
+          <p>We negotiate directly with property owners to secure the lowest possible rent, then list every home at that exact price with no hidden markups. On any property, select <strong>Compare Rent</strong> to see how our price stacks up against other rental websites.</p>
+        </div>
+        <ul class="owner-rent-points">
+          <li>
+            <strong>Direct with the owner</strong>
+            <span>The rent is agreed in conversation with the property owner.</span>
+          </li>
+          <li>
+            <strong>Listed at that exact price</strong>
+            <span>The figure on Openporch Homes is the owner-negotiated rent.</span>
+          </li>
+          <li>
+            <strong>Compare Rent on every home</strong>
+            <span>See how our listed price sits beside other rental websites.</span>
+          </li>
+        </ul>
       </article>
     </section>
 
@@ -541,6 +566,16 @@
         <button class="icon-btn" type="button" id="detail-close" aria-label="Close details">✕</button>
       </div>
       <div id="detail-content"></div>
+    </div>
+  </div>
+
+  <div class="modal" id="compare-rent-modal" hidden>
+    <div class="modal-card compare-rent-card" role="dialog" aria-modal="true" aria-labelledby="compare-rent-title">
+      <div class="modal-head">
+        <strong id="compare-rent-title">Compare Rent</strong>
+        <button class="icon-btn" type="button" id="compare-rent-close" aria-label="Close rent comparison">✕</button>
+      </div>
+      <div class="compare-rent-body" id="compare-rent-content"></div>
     </div>
   </div>
 

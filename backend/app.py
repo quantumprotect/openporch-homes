@@ -39,7 +39,10 @@ from rental_report import (
     load_prompt_template,
     looks_like_rental_report,
     parse_json_houses,
+    parse_rent_comparisons,
     parse_rental_report,
+    lowest_official_rent,
+    rent_comparisons_from_fields,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -572,6 +575,9 @@ def public_house(row, include_private=False):
         "featured": "Featured" in amenities,
         "area": area_for_house(row["city"], row["neighborhood"]),
         "view_count": int(row["view_count"] or 0) if "view_count" in row.keys() else 0,
+        "rent_comparisons": parse_rent_comparisons(
+            row["rent_comparisons_json"] if "rent_comparisons_json" in row.keys() else "[]"
+        ),
     }
     if include_private:
         data["ai_notes"] = row["ai_notes"]
@@ -719,7 +725,8 @@ def create_app(test_config=None):
                 status TEXT NOT NULL DEFAULT 'pending',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                view_count INTEGER NOT NULL DEFAULT 0
+                view_count INTEGER NOT NULL DEFAULT 0,
+                rent_comparisons_json TEXT NOT NULL DEFAULT '[]'
             );
             CREATE TABLE IF NOT EXISTS applications (
                 id TEXT PRIMARY KEY,
@@ -856,6 +863,8 @@ def create_app(test_config=None):
                 WHERE virtual_tour_url LIKE 'http://%' OR virtual_tour_url LIKE 'https://%'
                 """
             )
+        if "rent_comparisons_json" not in columns:
+            conn.execute("ALTER TABLE houses ADD COLUMN rent_comparisons_json TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
         conn.close()
 
@@ -1503,6 +1512,8 @@ def create_app(test_config=None):
         state = as_text(data.get("state")) or "CA"
         if len(state) > 2:
             state = "CA" if "california" in state.lower() else state[:2].upper()
+        comparisons = rent_comparisons_from_fields(data)
+        reported_rent = as_number(data.get("rent_price") or data.get("rent") or data.get("MONTHLY_RENT_USD"))
         return {
             "title": as_text(data.get("title")) or as_text(data.get("address")) or fallback_address,
             "address": as_text(data.get("address")) or fallback_address,
@@ -1510,7 +1521,7 @@ def create_app(test_config=None):
             "state": state or "CA",
             "zip_code": as_text(data.get("zip_code") or data.get("zip")),
             "neighborhood": as_text(data.get("neighborhood")),
-            "rent_price": as_number(data.get("rent_price") or data.get("rent")),
+            "rent_price": lowest_official_rent(reported_rent, comparisons),
             "deposit": as_number(data.get("deposit")),
             "beds": as_number(data.get("beds")),
             "baths": as_number(data.get("baths")),
@@ -1531,6 +1542,7 @@ def create_app(test_config=None):
             ),
             "photo_urls": photo_urls,
             "ai_notes": as_text(data.get("ai_notes")),
+            "rent_comparisons": comparisons,
         }
 
     def insert_house(fields, status="pending"):
@@ -1543,8 +1555,8 @@ def create_app(test_config=None):
                 id, title, address, city, state, zip_code, neighborhood, rent_price, deposit,
                 beds, baths, sqft, property_type, year_built, available_date, pet_policy, parking,
                 lease_term, description, amenities, zillow_url, virtual_tour_url, virtual_tour_enabled, photos, photo_urls,
-                ai_notes, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ai_notes, rent_comparisons_json, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 house_id,
@@ -1576,6 +1588,7 @@ def create_app(test_config=None):
                 json.dumps(photos),
                 json.dumps(fields.get("photo_urls") or []),
                 fields.get("ai_notes") or "",
+                json.dumps(parse_rent_comparisons(fields.get("rent_comparisons"))),
                 status,
                 now,
                 now,
@@ -1614,6 +1627,8 @@ def create_app(test_config=None):
                 updates["virtual_tour_enabled"] = tour_flag_enabled(requested, next_url)
         if "photos" in payload and isinstance(payload["photos"], list):
             updates["photos"] = json.dumps(payload["photos"])
+        if "rent_comparisons" in payload or "OTHER_SITE_RENT_PRICES" in payload or "COMPETITOR_RENT_PRICES" in payload:
+            updates["rent_comparisons_json"] = json.dumps(rent_comparisons_from_fields(payload))
         if not updates:
             return row
         updates["updated_at"] = utc_now()
@@ -1841,6 +1856,44 @@ def create_app(test_config=None):
         if not row or row["status"] != "public":
             return json_error("Listing not found.", 404)
         return jsonify({"ok": True, "house": public_house(row)})
+
+    def brand_icon_path(filename):
+        for directory in (BASE_DIR, BASE_DIR.parent):
+            path = directory / filename
+            if path.is_file():
+                return directory, path
+        return None, None
+
+    def send_brand_icon(filename, mimetype):
+        directory, path = brand_icon_path(filename)
+        if not path:
+            return json_error("Icon not found.", 404)
+        return send_from_directory(directory, filename, mimetype=mimetype)
+
+    @app.get("/logo.svg")
+    @app.get("/favicon.svg")
+    def brand_logo_svg():
+        return send_brand_icon("logo.svg", "image/svg+xml")
+
+    @app.get("/favicon-32.png")
+    def brand_favicon_png():
+        return send_brand_icon("favicon-32.png", "image/png")
+
+    @app.get("/favicon.ico")
+    def brand_favicon_ico():
+        directory, path = brand_icon_path("favicon.ico")
+        if path:
+            return send_from_directory(directory, "favicon.ico", mimetype="image/x-icon")
+        return send_brand_icon("favicon-32.png", "image/png")
+
+    @app.get("/apple-touch-icon.png")
+    @app.get("/apple-touch-icon-precomposed.png")
+    def brand_apple_touch_icon():
+        return send_brand_icon("apple-touch-icon.png", "image/png")
+
+    @app.get("/favicon-192.png")
+    def brand_favicon_192():
+        return send_brand_icon("favicon-192.png", "image/png")
 
     @app.get("/api/uploads/<filename>")
     def uploaded_file(filename):
@@ -2159,6 +2212,7 @@ def create_app(test_config=None):
         fields["state"] = as_text(payload.get("state")) or "CA"
         fields["photos"] = []
         fields["photo_urls"] = as_url_list(payload.get("photo_urls"))
+        fields["rent_comparisons"] = rent_comparisons_from_fields(payload)
         row = insert_house(fields, status=status)
         return jsonify({"ok": True, "house": public_house(row, include_private=True)}), 201
 
@@ -3355,6 +3409,9 @@ def create_app(test_config=None):
   <meta name="twitter:title" content="{safe_title}">
   <meta name="twitter:description" content="{safe_description}">
   <link rel="canonical" href="{safe_share}">
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
     body {{ margin: 0; font-family: "Source Sans 3", system-ui, sans-serif; background: #F6EFE4; color: #2C211C; }}
     main {{ max-width: 720px; margin: 0 auto; padding: 24px; }}

@@ -93,6 +93,34 @@
     return house[field] == null ? "" : house[field];
   }
 
+  function rentComparisonRows(house) {
+    const rows = Array.isArray(house.rent_comparisons) ? house.rent_comparisons : [];
+    if (!rows.length) {
+      return `<p class="muted rent-compare-empty">No other-site rents yet. Add a website and monthly price if you want them to appear in Compare Rent.</p>`;
+    }
+    return rows.map((item, index) => rentComparisonRowHtml(item, index)).join("");
+  }
+
+  function rentComparisonRowHtml(item, index) {
+    const source = item && item.source ? item.source : "";
+    const price = item && item.price != null ? item.price : "";
+    const url = item && item.url ? item.url : "";
+    return `<div class="rent-compare-row" data-rent-row="${index}">
+      <label class="field"><span>Website</span><input name="rent_source" value="${escapeHtml(source)}" placeholder="Zillow"></label>
+      <label class="field"><span>Monthly rent</span><input name="rent_price_site" value="${escapeHtml(price)}" placeholder="3450"></label>
+      <label class="field"><span>Listing URL (optional)</span><input name="rent_url" value="${escapeHtml(url)}" placeholder="https://"></label>
+      <button class="btn btn-danger" type="button" data-remove-rent>Remove</button>
+    </div>`;
+  }
+
+  function collectRentComparisons(form) {
+    return [...form.querySelectorAll(".rent-compare-row")].map((row) => ({
+      source: (row.querySelector('[name="rent_source"]') || {}).value || "",
+      price: (row.querySelector('[name="rent_price_site"]') || {}).value || "",
+      url: (row.querySelector('[name="rent_url"]') || {}).value || "",
+    })).filter((item) => item.source.trim() && String(item.price).trim());
+  }
+
   function editorHtml(house, pending) {
     const photos = house.photos || [];
     return `<article class="item" data-house="${house.id}">
@@ -122,6 +150,16 @@
           <input type="checkbox" name="virtual_tour_enabled" data-tour-toggle="${house.id}" ${house.has_virtual_tour ? "checked" : ""} ${house.virtual_tour_url ? "" : "disabled"}>
           Virtual tour available
         </label>
+        <div class="full rent-compare-editor" data-rent-compare="${house.id}">
+          <div class="photo-manager-head">
+            <strong>Other website rent prices</strong>
+            <span class="muted">Listed rents from Zillow, Redfin, Apartments.com, and other rental sites. These appear in Compare Rent on the public listing.</span>
+          </div>
+          <div class="rent-compare-rows" data-rent-rows="${house.id}">
+            ${rentComparisonRows(house)}
+          </div>
+          <button class="btn btn-secondary" type="button" data-add-rent="${house.id}">Add rent comparison</button>
+        </div>
         <div class="full photo-manager">
           <div class="photo-manager-head">
             <strong>Photos</strong>
@@ -290,6 +328,7 @@
     });
     payload.amenities = payload.amenities.split(",").map((item) => item.trim()).filter(Boolean);
     payload.virtual_tour_enabled = Boolean(form.elements.virtual_tour_enabled && form.elements.virtual_tour_enabled.checked && payload.virtual_tour_url);
+    payload.rent_comparisons = collectRentComparisons(form);
     await api("/api/admin/houses/" + id, { method: "PUT", body: JSON.stringify(payload) });
   }
 
@@ -586,6 +625,8 @@
     const move = event.target.closest("[data-move]");
     const delphoto = event.target.closest("[data-delphoto]");
     const addurl = event.target.closest("[data-addurl]");
+    const addRent = event.target.closest("[data-add-rent]");
+    const removeRent = event.target.closest("[data-remove-rent]");
     const saveApp = event.target.closest("[data-save-app]");
     const delApp = event.target.closest("[data-del-app]");
     const threadBtn = event.target.closest("[data-thread]");
@@ -623,6 +664,23 @@
       if (delphoto) {
         await api("/api/admin/houses/" + delphoto.getAttribute("data-delphoto") + "/photos/" + delphoto.getAttribute("data-photo"), { method: "DELETE" });
         state.tab === "pending" ? loadPending() : loadHouses();
+      }
+      if (addRent) {
+        const houseId = addRent.getAttribute("data-add-rent");
+        const rows = document.querySelector(`[data-rent-rows="${houseId}"]`);
+        if (rows) {
+          const empty = rows.querySelector(".rent-compare-empty");
+          if (empty) empty.remove();
+          rows.insertAdjacentHTML("beforeend", rentComparisonRowHtml({}, rows.querySelectorAll(".rent-compare-row").length));
+        }
+      }
+      if (removeRent) {
+        const row = removeRent.closest(".rent-compare-row");
+        const wrap = removeRent.closest("[data-rent-rows]");
+        if (row) row.remove();
+        if (wrap && !wrap.querySelector(".rent-compare-row")) {
+          wrap.innerHTML = `<p class="muted rent-compare-empty">No other-site rents yet. Add a website and monthly price if you want them to appear in Compare Rent.</p>`;
+        }
       }
       if (addurl) {
         const houseId = addurl.getAttribute("data-addurl");

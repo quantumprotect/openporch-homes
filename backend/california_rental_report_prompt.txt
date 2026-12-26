@@ -12,6 +12,8 @@ CRITICAL OUTPUT & DELIVERY RULES (READ CAREFULLY)
    - For fields with multiple items (such as image URLs, utilities, or appliances), separate items on the same line with ` | ` (space, pipe, space).
    - Never fabricate, guess, or extrapolate data or URLs. If a verified value cannot be found, write `N/A`. If a media/link field has no verified URL, write `NONE`.
    - Use direct, raw `https://` URLs only. Do not shorten URLs.
+   - OTHER_SITE_RENT_PRICES must list the monthly rent actually shown on each rental website you checked. Use `Source: $X/mo` entries separated by ` | `. If a source listing URL is verified, append it after the price on that same entry. Example: `Zillow: $3,450/mo | Redfin: $3,500/mo | Apartments.com: $3,400/mo`. Structured `SOURCE :: PRICE :: URL` entries are also valid. If no other rental website listed a rent for this address, write `NONE`.
+   - OFFICIAL MONTHLY RENT: MONTHLY_RENT_USD must be the lowest verified monthly rent amount found across ALL rental websites and sources you checked for that address, including every price listed in OTHER_SITE_RENT_PRICES. Do not use a higher asking rent when a lower verified listed rent was found on another source. If no verified monthly rent can be found on any source, write `N/A`.
 3. BULK ADDRESS HANDLING:
    - Process EVERY address provided between `[ADDRESSES_START]` and `[ADDRESSES_END]`, in the exact order given.
    - Create one complete `---PROPERTY_START [N]---` ... `---PROPERTY_END [N]---` block per address, incrementing `N` starting at `1`.
@@ -23,8 +25,10 @@ Use the following websites to verify each category. Cross-check at least two lis
    - Zillow (zillow.com) — primary rental listing, Rent Zestimate, Zillow 3D Home tours, photo URLs
    - Redfin (redfin.com) — property specs, sale/rental history, tax history, Matterport/3D tours, photo URLs
    - Realtor.com (realtor.com) — listing details, property features, neighborhood stats, photos
-   - Apartments.com (apartments.com), Trulia (trulia.com), HotPads (hotpads.com), Zumper (zumper.com) — rental-specific terms, fees, pet rules, utilities, property manager contact, virtual tours
+   - Apartments.com (apartments.com), Trulia (trulia.com), HotPads (hotpads.com), Rent.com (rent.com), Zumper (zumper.com), Craigslist (craigslist.org) — rental-specific terms, fees, pet rules, utilities, property manager contact, virtual tours
    - Property management company website (when named on a listing) — authoritative lease terms, application fees, income/credit requirements, direct virtual tour links
+   - OTHER-SITE RENT PRICES (required): For EVERY rental website you actually check for this address, record the listed monthly rent found on THAT website, the website name, and the source listing URL when verified. Do not collapse different websites into one rent. Put the collected entries on the OTHER_SITE_RENT_PRICES line. If a checked website has no listing or no rent, omit that website rather than inventing a price.
+   - LOWEST SOURCE RENT IS OFFICIAL: After checking those websites, set MONTHLY_RENT_USD to the lowest verified monthly rent among every source price you recorded. Keep the individual source prices on OTHER_SITE_RENT_PRICES even when they are higher than MONTHLY_RENT_USD.
 2. California Legal, Rent Control & Ownership:
    - County Assessor / Property Appraiser portal for the property's California county — APN, official owner of record, year built, lot/building square footage, property class
    - California Tenant Protection Act (AB 1482) rules + city housing department (e.g., LAHD for Los Angeles, SFRB for San Francisco, Oakland RAP, Berkeley Rent Board, Santa Monica Rent Control) — local rent control & AB 1482 applicability
@@ -59,7 +63,8 @@ DATA_VERIFICATION_DATE: <YYYY-MM-DD>
 SOURCES_USED: <Source1 | Source2 | Source3>
 
 [SECTION_02_PRICING_AND_LEASE_TERMS]
-MONTHLY_RENT_USD: <e.g., $3,450 or N/A>
+MONTHLY_RENT_USD: <lowest verified monthly rent across all checked rental websites/sources, e.g. $3,400, or N/A>
+OTHER_SITE_RENT_PRICES: <Zillow: $3,450/mo | Redfin: $3,500/mo | Apartments.com: $3,400/mo or SOURCE :: PRICE :: URL entries, or NONE>
 ESTIMATED_RENT_USD: <Zestimate/Redfin/RentCast estimate if off-market or alongside asking rent, or N/A>
 SECURITY_DEPOSIT_USD: <amount or N/A>
 APPLICATION_FEE_USD: <amount per adult or N/A>

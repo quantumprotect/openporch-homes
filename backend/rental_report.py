@@ -45,6 +45,7 @@ REPORT_KEYS = (
     "DATA_VERIFICATION_DATE",
     "SOURCES_USED",
     "MONTHLY_RENT_USD",
+    "OTHER_SITE_RENT_PRICES",
     "ESTIMATED_RENT_USD",
     "SECURITY_DEPOSIT_USD",
     "APPLICATION_FEE_USD",
@@ -134,6 +135,9 @@ AMENITY_KEYS = (
     "EV_CHARGING",
 )
 SKIP_AMENITY_VALUES = {"no", "none", "unfurnished", "n/a"}
+OPTIONAL_REPORT_KEYS = {"OTHER_SITE_RENT_PRICES", "COMPETITOR_RENT_PRICES"}
+RENT_COMPARISON_KEYS = ("OTHER_SITE_RENT_PRICES", "COMPETITOR_RENT_PRICES")
+MAX_RENT_COMPARISONS = 20
 
 
 class ReportParseError(ValueError):
@@ -209,6 +213,150 @@ def parse_money(value):
     if number.is_integer():
         return int(number)
     return number
+
+
+def _comparison_price(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if number.is_integer():
+            return int(number)
+        return number
+    return parse_money(value)
+
+
+def _comparison_url(value):
+    urls = extract_urls(value)
+    return urls[0] if urls else ""
+
+
+def parse_rent_comparison_entry(value):
+    if isinstance(value, dict):
+        source = clean_value(value.get("source") or value.get("website") or value.get("name") or value.get("site"))
+        price = _comparison_price(value.get("price") if value.get("price") is not None else value.get("rent") or value.get("monthly_rent"))
+        url = _comparison_url(value.get("url") or value.get("listing_url") or value.get("source_url") or "")
+        if not source or price is None:
+            return None
+        entry = {"source": source[:80], "price": price}
+        if url:
+            entry["url"] = url
+        return entry
+    raw = clean_value(value)
+    if not raw:
+        return None
+    url = _comparison_url(raw)
+    working = raw
+    if url:
+        working = working.replace(url, " ")
+        working = re.sub(r"\s+", " ", working).strip(" -|,;")
+        working = re.sub(r"(?:\s*::\s*)+$", "", working).strip()
+    source = ""
+    price_text = working
+    if "::" in working:
+        parts = [part.strip() for part in working.split("::") if part.strip()]
+        source = parts[0] if parts else ""
+        price_text = parts[1] if len(parts) > 1 else ""
+        if len(parts) > 2 and not url:
+            url = _comparison_url(parts[2])
+        if ":" in source and not price_text:
+            source, price_text = source.split(":", 1)
+    elif ":" in working:
+        source, price_text = working.split(":", 1)
+    source = clean_value(source)
+    price = _comparison_price(price_text)
+    if not source or price is None:
+        return None
+    entry = {"source": source[:80], "price": price}
+    if url:
+        entry["url"] = url
+    return entry
+
+
+def parse_rent_comparisons(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            try:
+                return parse_rent_comparisons(json.loads(text))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                pass
+        if is_empty_value(text):
+            return []
+        parts = split_pipe_list(text) or [text]
+        items = []
+        for part in parts:
+            parsed = parse_rent_comparison_entry(part)
+            if parsed:
+                items.append(parsed)
+        return _dedupe_rent_comparisons(items)
+    if isinstance(value, dict):
+        parsed = parse_rent_comparison_entry(value)
+        return [parsed] if parsed else []
+    if isinstance(value, (list, tuple)):
+        items = []
+        for item in value:
+            if isinstance(item, (dict, str)):
+                parsed = parse_rent_comparison_entry(item)
+                if parsed:
+                    items.append(parsed)
+        return _dedupe_rent_comparisons(items)
+    return []
+
+
+def _dedupe_rent_comparisons(items):
+    seen = set()
+    ordered = []
+    for item in items:
+        token = (item.get("source") or "").strip().lower()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        ordered.append(item)
+        if len(ordered) >= MAX_RENT_COMPARISONS:
+            break
+    return ordered
+
+
+def _positive_rent(value):
+    number = _comparison_price(value)
+    if number is None or number <= 0:
+        return None
+    return number
+
+
+def lowest_official_rent(reported_rent, comparisons):
+    candidates = []
+    reported = _positive_rent(reported_rent)
+    if reported is not None:
+        candidates.append(reported)
+    for item in comparisons or []:
+        price = _positive_rent(item.get("price") if isinstance(item, dict) else item)
+        if price is not None:
+            candidates.append(price)
+    if not candidates:
+        return reported_rent if reported_rent not in (None, "") else None
+    lowest = min(candidates)
+    if isinstance(lowest, float) and lowest.is_integer():
+        return int(lowest)
+    return lowest
+
+
+def rent_comparisons_from_fields(fields):
+    if not isinstance(fields, dict):
+        return parse_rent_comparisons(fields)
+    for key in RENT_COMPARISON_KEYS:
+        if key in fields and not is_empty_value(fields.get(key)):
+            parsed = parse_rent_comparisons(fields.get(key))
+            if parsed:
+                return parsed
+    if "rent_comparisons" in fields:
+        return parse_rent_comparisons(fields.get("rent_comparisons"))
+    if "rent_comparisons_json" in fields:
+        return parse_rent_comparisons(fields.get("rent_comparisons_json"))
+    return []
 
 
 def parse_number(value):
@@ -341,7 +489,7 @@ def format_ai_notes(fields, warnings):
 
 def map_report_fields(fields, fallback_address="", property_index=1):
     warnings = []
-    missing = [key for key in REPORT_KEYS if key not in fields]
+    missing = [key for key in REPORT_KEYS if key not in fields and key not in OPTIONAL_REPORT_KEYS]
     if missing:
         warnings.append(
             f"Property {property_index} is missing {len(missing)} key(s): {', '.join(missing[:8])}"
@@ -361,11 +509,25 @@ def map_report_fields(fields, fallback_address="", property_index=1):
             f"Property {property_index} is missing INPUT_ADDRESS and NORMALIZED_ADDRESS.",
             {"property_index": property_index, "warnings": warnings},
         )
+    comparisons = rent_comparisons_from_fields(fields)
     rent = parse_money(fields.get("MONTHLY_RENT_USD"))
-    if rent is None:
+    if rent is None and not comparisons:
         rent = parse_money(fields.get("ESTIMATED_RENT_USD"))
         if rent is not None:
             warnings.append(f"Property {property_index} used ESTIMATED_RENT_USD because MONTHLY_RENT_USD was empty.")
+    lowest = lowest_official_rent(rent, comparisons)
+    if lowest is not None and lowest != rent:
+        if rent is None:
+            warnings.append(
+                f"Property {property_index} used the lowest source rent {lowest} because MONTHLY_RENT_USD was empty."
+            )
+        else:
+            warnings.append(
+                f"Property {property_index} set official rent to the lowest source amount {lowest} instead of {rent}."
+            )
+        rent = lowest
+    elif lowest is not None:
+        rent = lowest
     photo_urls = []
     primary = extract_urls(fields.get("PRIMARY_IMAGE_URL"))
     photo_urls.extend(primary)
@@ -405,6 +567,7 @@ def map_report_fields(fields, fallback_address="", property_index=1):
         "virtual_tour_enabled": 1 if virtual_tour else 0,
         "photo_urls": photo_urls,
         "ai_notes": format_ai_notes(fields, warnings),
+        "rent_comparisons": comparisons,
         "report_fields": {key: clean_value(fields.get(key)) for key in REPORT_KEYS},
         "warnings": warnings,
         "property_index": property_index,
