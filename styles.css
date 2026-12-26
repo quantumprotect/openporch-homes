@@ -396,7 +396,7 @@ a { color: var(--blue); text-underline-offset: 3px; }
 .modal, .lightbox {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 80;
   background: rgba(16, 24, 40, 0.46);
   display: grid;
   place-items: center;
@@ -469,7 +469,7 @@ a { color: var(--blue); text-underline-offset: 3px; }
 .drawer {
   position: fixed;
   inset: 0;
-  z-index: 55;
+  z-index: 75;
   background: rgba(16, 24, 40, 0.4);
 }
 .drawer-panel {
