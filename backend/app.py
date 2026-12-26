@@ -769,7 +769,7 @@ def create_app(test_config=None):
         GEMINI_TIMEOUT_SECONDS=int(os.environ.get("GEMINI_TIMEOUT_SECONDS") or str(GEMINI_TIMEOUT_SECONDS)),
         GEMINI_MAX_OUTPUT_TOKENS=int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS") or str(GEMINI_MAX_OUTPUT_TOKENS)),
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS") or "*",
-        PUBLIC_SITE_URL=(os.environ.get("PUBLIC_SITE_URL") or "https://quantumprotect.github.io/openporch-homes/").rstrip("/") + "/",
+        PUBLIC_SITE_URL=(os.environ.get("PUBLIC_SITE_URL") or "https://openporch.homes/").rstrip("/") + "/",
         PUBLIC_API_URL=(os.environ.get("PUBLIC_API_URL") or "").rstrip("/"),
         TESTING=False,
         MAX_CONTENT_LENGTH=max(MAX_REPORT_BYTES + (MAX_IMAGE_BYTES * 4), 64 * 1024 * 1024),
@@ -4737,7 +4737,7 @@ def create_app(test_config=None):
         candidate = as_text(value).split("#", 1)[0]
         parsed = urlparse(candidate)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            return "https://quantumprotect.github.io/openporch-homes/"
+            return "https://openporch.homes/"
         path = parsed.path or "/"
         lowered = path.lower()
         if lowered.endswith("/index.html"):
@@ -4758,7 +4758,7 @@ def create_app(test_config=None):
         parsed = urlparse(candidate)
         if parsed.scheme in {"http", "https"} and parsed.netloc:
             return clean_public_site_url(candidate)
-        return "https://quantumprotect.github.io/openporch-homes/"
+        return "https://openporch.homes/"
 
     def house_share_copy(house):
         title = house.get("title") or house.get("address") or "Florida or California rental"

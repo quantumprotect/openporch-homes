@@ -2,7 +2,7 @@
 
 > Openporch Homes is a Florida and California residential rental site for people looking for a house or home to rent. Every public listing shows the Owner's Listed Rent Price, the monthly rent agreed directly with the property owner.
 
-Base URL: https://quantumprotect.github.io/openporch-homes/
+Base URL: https://openporch.homes/
 
 ## What Openporch Homes offers
 
@@ -35,10 +35,10 @@ Each listing shows its own lease term and security deposit. Many homes use a one
 
 ## Pages
 
-- [Florida and California house rentals](https://quantumprotect.github.io/openporch-homes/): Homepage with search, areas, listings, application, and contact
+- [Florida and California house rentals](https://openporch.homes/): Homepage with search, areas, listings, application, and contact
 - [Available listings](https://realty-api.axionswap.com/api/houses): Current public Florida and California rental homes
 - [Florida and California areas](https://realty-api.axionswap.com/api/areas): Area names and live listing counts
-- [Contact](https://quantumprotect.github.io/openporch-homes/#contact): Agent, email, phone, office, and hours
+- [Contact](https://openporch.homes/#contact): Agent, email, phone, office, and hours
 
 ## Contact
 
@@ -47,4 +47,4 @@ Each listing shows its own lease term and security deposit. Many homes use a one
 - Phone: (442) 439-3098
 - Office: Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)
 - Hours: Monday–Saturday, 9:00 a.m. – 6:00 p.m. PT
-- Website: https://quantumprotect.github.io/openporch-homes/
+- Website: https://openporch.homes/

@@ -2,14 +2,14 @@
 
 Florida and California residential rental listings site with a zero-build HTML/CSS/JS frontend and a portable Flask + SQLite backend.
 
-- Public site: https://quantumprotect.github.io/openporch-homes/
+- Public site: https://openporch.homes/
 - Admin dashboard: `/admin/` (GitHub Pages also accepts `/admin`)
 - API config: `config.js`
 - Backend: `backend/`
 
 ## Frontend (GitHub Pages)
 
-Serve the repository root. For local development:
+Serve the repository root. GitHub Pages publishes `main` `/` at `https://openporch.homes/` via the root `CNAME` file. For local development:
 
 ```bash
 python3 -m http.server 8000

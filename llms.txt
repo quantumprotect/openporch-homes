@@ -2,7 +2,7 @@
 
 > Openporch Homes lists Florida and California residential house and home rentals at the Owner's Listed Rent Price, the rent agreed directly with the property owner.
 
-Base URL: https://quantumprotect.github.io/openporch-homes/
+Base URL: https://openporch.homes/
 
 Openporch Homes helps renters find houses, apartments, condos, townhomes, and studios across Florida and California. Homes are listed in Miami, Orlando, Tampa, Jacksonville, Fort Lauderdale, West Palm Beach, Naples, Sarasota, Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, and surrounding communities.
 
@@ -12,9 +12,9 @@ Renters can browse available Florida and California homes, filter by state and r
 
 ## Pages
 
-- [Florida and California house rentals](https://quantumprotect.github.io/openporch-homes/): Search available homes, compare rent, save favorites, and apply online
+- [Florida and California house rentals](https://openporch.homes/): Search available homes, compare rent, save favorites, and apply online
 - [Available listings](https://realty-api.axionswap.com/api/houses): Current public Florida and California rental homes
-- [Contact](https://quantumprotect.github.io/openporch-homes/#contact): Office details and a way to chat with an agent
+- [Contact](https://openporch.homes/#contact): Office details and a way to chat with an agent
 
 ## Contact
 

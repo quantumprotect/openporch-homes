@@ -35,7 +35,7 @@ python3 -m pip install -r requirements.txt
 export ADMIN_PASSWORD='...'
 export SECRET_KEY='...'
 export GEMINI_API_KEY='...'
-export CORS_ORIGINS='https://quantumprotect.github.io,http://localhost:8000'
+export CORS_ORIGINS='https://openporch.homes,http://localhost:8000'
 gunicorn -w 2 -b 127.0.0.1:5010 --timeout 120 wsgi:application
 ```
 
@@ -56,7 +56,7 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 
 - Copy `data/pcr.db` and the `uploads/` directory with the app.
 - Keep `SECRET_KEY` stable so existing admin tokens remain valid until they expire.
-- Update `CORS_ORIGINS` to the GitHub Pages origin.
+- Update `CORS_ORIGINS` to the live frontend origin, for example `https://openporch.homes`.
 - Update `config.js` if the API host changes.
 - After pulling this update, restart gunicorn so the new endpoints and `view_count` column migration run. Keep `backend/site_design.json` with the backend. No sample listings are seeded.
 - New public endpoints: `/api/areas`, `/api/geo`, `/api/houses/showcase`.
@@ -69,7 +69,7 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - Existing SQLite databases gain a `view_count` column automatically on startup.
 - Existing SQLite databases also gain a `virtual_tour_enabled` column. Houses with a valid `http(s)` virtual tour URL are enabled; houses without a tour link stay off.
 - Import and Gemini lookup download `PRIMARY_IMAGE_URL` / `ALL_IMAGE_URLS` into local uploads before the house appears in Pending Review. Mixed photo URLs are reduced to one source, preferring Zillow, then Redfin, then Rent.com, then the largest remaining source, and up to 40 images from that source are downloaded with browser-like headers. Failed or missing image URLs do not block house creation; Admin shows **No images found** so photos can be added later.
-- Set `PUBLIC_SITE_URL` to the live frontend origin, for example `https://quantumprotect.github.io/openporch-homes/`. Share links are served from the API at `/share/<house_id>` so Facebook and other crawlers can read Open Graph tags. Human visitors are sent on to `PUBLIC_SITE_URL?house=<house_id>`.
+- Set `PUBLIC_SITE_URL` to the live frontend origin, for example `https://openporch.homes/`. Share links are served from the API at `/share/<house_id>` so Facebook and other crawlers can read Open Graph tags. Human visitors are sent on to `PUBLIC_SITE_URL?house=<house_id>`.
 - New public account endpoints: `/api/users/signup`, `/api/users/login`, `/api/users/logout`, `/api/users/me`, `/api/users/saved-houses`.
 - Website theme and Holiday Special Rental Offer banner settings live in SQLite `site_settings` (mirrored in `settings`). Public `GET /api/site-settings` and `GET /api/settings` return `website_theme` (`default` or `christmas`) and `holiday_promo_banner` (`1` by default). Admins update them with `PUT` or `POST /api/admin/site-settings`. Restart gunicorn after pulling so the table is created on startup.
 - Existing SQLite databases gain a `rent_comparisons_json` column automatically on startup. Public and admin house APIs expose `rent_comparisons` as `{source, price, url?}`. Restart gunicorn after pulling so the migration runs.
