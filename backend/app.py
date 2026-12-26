@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import logging
@@ -29,10 +30,26 @@ from html import escape as html_escape
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
-from flask import Flask, Response, g, jsonify, request, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_file, send_from_directory
 from flask_cors import CORS
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from application_form import (
+    application_payload,
+    attachment_path,
+    build_application_pdf,
+    build_applications_zip,
+    cleanup_application_files,
+    default_schema,
+    ensure_schema,
+    extract_identity,
+    legacy_columns,
+    parse_submission,
+    save_field_files,
+    save_schema,
+    validate_answers,
+    validate_schema,
+)
 from rental_report import (
     ReportParseError,
     house_info_prompt as build_house_info_prompt,
@@ -649,7 +666,7 @@ def create_app(test_config=None):
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS") or "*",
         PUBLIC_SITE_URL=(os.environ.get("PUBLIC_SITE_URL") or "https://quantumprotect.github.io/openporch-homes/").rstrip("/") + "/",
         TESTING=False,
-        MAX_CONTENT_LENGTH=MAX_REPORT_BYTES + (MAX_IMAGE_BYTES * 4),
+        MAX_CONTENT_LENGTH=max(MAX_REPORT_BYTES + (MAX_IMAGE_BYTES * 4), 64 * 1024 * 1024),
     )
     if test_config:
         app.config.update(test_config)
@@ -746,6 +763,14 @@ def create_app(test_config=None):
                 status TEXT NOT NULL DEFAULT 'new',
                 admin_notes TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                answers_json TEXT NOT NULL DEFAULT '{}',
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                form_snapshot_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE IF NOT EXISTS application_form_schema (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                schema_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS chat_threads (
@@ -865,6 +890,23 @@ def create_app(test_config=None):
             )
         if "rent_comparisons_json" not in columns:
             conn.execute("ALTER TABLE houses ADD COLUMN rent_comparisons_json TEXT NOT NULL DEFAULT '[]'")
+        app_columns = [item[1] for item in conn.execute("PRAGMA table_info(applications)").fetchall()]
+        if "answers_json" not in app_columns:
+            conn.execute("ALTER TABLE applications ADD COLUMN answers_json TEXT NOT NULL DEFAULT '{}'")
+        if "attachments_json" not in app_columns:
+            conn.execute("ALTER TABLE applications ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+        if "form_snapshot_json" not in app_columns:
+            conn.execute("ALTER TABLE applications ADD COLUMN form_snapshot_json TEXT NOT NULL DEFAULT '{}'")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS application_form_schema (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                schema_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        ensure_schema(conn, utc_now())
         conn.commit()
         conn.close()
 
@@ -873,7 +915,7 @@ def create_app(test_config=None):
     @app.errorhandler(413)
     def too_large(_exc):
         LOG.warning("request too large path=%s", request.path)
-        return json_error("The uploaded file is too large. Use a .txt report under 2 MB.", 413)
+        return json_error("The uploaded file is too large.", 413)
 
     @app.errorhandler(500)
     def server_error(exc):
@@ -1725,28 +1767,16 @@ def create_app(test_config=None):
 
     def application_dict(row):
         house = house_row(row["house_id"]) if row["house_id"] else None
-        return {
-            "id": row["id"],
-            "reference_id": row["reference_id"],
-            "house_id": row["house_id"],
-            "house_title": house["title"] if house else "",
-            "house_address": house["address"] if house else "",
-            "full_name": row["full_name"],
-            "email": row["email"],
-            "phone": row["phone"],
-            "move_in_date": row["move_in_date"],
-            "lease_term": row["lease_term"],
-            "occupants": row["occupants"],
-            "pets_details": row["pets_details"],
-            "employment": row["employment"],
-            "monthly_income": row["monthly_income"],
-            "current_address": row["current_address"],
-            "notes": row["notes"],
-            "status": row["status"],
-            "admin_notes": row["admin_notes"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        }
+        return application_payload(row, house)
+
+    def current_application_schema():
+        return ensure_schema(db(), utc_now())
+
+    def public_house_lookup(house_id):
+        house = house_row(house_id) if house_id else None
+        if not house or house["status"] != "public":
+            return None
+        return house
 
     def thread_dict(row, include_messages=False):
         house = house_row(row["house_id"]) if row["house_id"] else None
@@ -1906,23 +1936,51 @@ def create_app(test_config=None):
         mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
         return send_from_directory(directory, filename, mimetype=mime)
 
+    @app.get("/api/application-form")
+    def public_application_form():
+        schema = current_application_schema()
+        db().commit()
+        return jsonify({"ok": True, "schema": schema})
+
     @app.post("/api/applications")
     def create_application():
-        payload = request.get_json(silent=True) or {}
-        full_name = as_text(payload.get("full_name"))
-        email = as_text(payload.get("email"))
-        phone = as_text(payload.get("phone"))
-        house_id = as_text(payload.get("house_id"))
-        if not full_name or not email or not phone:
-            return json_error("Full name, email, and phone are required.")
-        if not EMAIL_RE.match(email):
+        schema = current_application_schema()
+        payload, answers_in, files = parse_submission(request)
+        answers, pending_files, error = validate_answers(
+            schema,
+            answers_in,
+            files,
+            public_house_lookup,
+        )
+        if error:
+            return json_error(error)
+        full_name, email, phone = extract_identity(schema, answers, payload)
+        mapped = legacy_columns(schema, answers)
+        house_id = as_text(payload.get("house_id") or answers.get("house_id") or mapped.get("house_id"))
+        if house_id and not public_house_lookup(house_id):
+            return json_error("Select an available listing.")
+        if email and not EMAIL_RE.match(email):
             return json_error("Enter a valid email address.")
-        if house_id:
-            house = house_row(house_id)
-            if not house or house["status"] != "public":
-                return json_error("Select an available listing.")
-        occupants = as_number(payload.get("occupants"))
         app_id = uuid.uuid4().hex
+        attachments = []
+        try:
+            for field in schema.get("fields") or []:
+                if field.get("type") != "file_upload":
+                    continue
+                saved, file_error = save_field_files(
+                    app.config["UPLOAD_DIR"],
+                    app_id,
+                    field,
+                    pending_files.get(field["id"]) or [],
+                )
+                if file_error:
+                    cleanup_application_files(app.config["UPLOAD_DIR"], app_id)
+                    return json_error(file_error)
+                attachments.extend(saved or [])
+                answers[field["id"]] = [item["original_name"] for item in saved or []]
+        except Exception:
+            cleanup_application_files(app.config["UPLOAD_DIR"], app_id)
+            raise
         reference = "OPH-" + secrets.token_hex(3).upper()
         now = utc_now()
         db().execute(
@@ -1930,26 +1988,29 @@ def create_app(test_config=None):
             INSERT INTO applications (
                 id, reference_id, house_id, full_name, email, phone, move_in_date, lease_term,
                 occupants, pets_details, employment, monthly_income, current_address, notes,
-                status, admin_notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', '', ?, ?)
+                status, admin_notes, created_at, updated_at, answers_json, attachments_json, form_snapshot_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', '', ?, ?, ?, ?, ?)
             """,
             (
                 app_id,
                 reference,
                 house_id or None,
-                full_name,
+                full_name or "Applicant",
                 email,
                 phone,
-                as_text(payload.get("move_in_date")),
-                as_text(payload.get("lease_term")),
-                int(occupants) if occupants is not None else None,
-                as_text(payload.get("pets_details")),
-                as_text(payload.get("employment")),
-                as_text(payload.get("monthly_income")),
-                as_text(payload.get("current_address")),
-                as_text(payload.get("notes")),
+                mapped.get("move_in_date") or "",
+                mapped.get("lease_term") or "",
+                mapped.get("occupants"),
+                mapped.get("pets_details") or "",
+                mapped.get("employment") or "",
+                mapped.get("monthly_income") or "",
+                mapped.get("current_address") or "",
+                mapped.get("notes") or "",
                 now,
                 now,
+                json.dumps(answers),
+                json.dumps(attachments),
+                json.dumps(schema),
             ),
         )
         db().commit()
@@ -1958,11 +2019,11 @@ def create_app(test_config=None):
         fields = house_alert_fields(house) if house else [{"name": "Listing", "value": "No house selected"}]
         fields.extend(
             [
-                {"name": "Applicant", "value": full_name, "inline": True},
-                {"name": "Email", "value": email, "inline": True},
-                {"name": "Phone", "value": phone, "inline": True},
-                {"name": "Move-in date", "value": as_text(payload.get("move_in_date")) or "—", "inline": True},
-                {"name": "Occupants", "value": str(int(occupants) if occupants is not None else "—"), "inline": True},
+                {"name": "Applicant", "value": full_name or "Applicant", "inline": True},
+                {"name": "Email", "value": email or "—", "inline": True},
+                {"name": "Phone", "value": phone or "—", "inline": True},
+                {"name": "Move-in date", "value": mapped.get("move_in_date") or "—", "inline": True},
+                {"name": "Occupants", "value": str(mapped.get("occupants") if mapped.get("occupants") is not None else "—"), "inline": True},
                 {"name": "Registered renter", "value": renter_label(renter)},
             ]
         )
@@ -2687,6 +2748,57 @@ def create_app(test_config=None):
         LOG.info("photo deleted house_id=%s photo_id=%s remaining=%s", house_id, photo_id, len(remaining))
         return jsonify({"ok": True, "house": public_house(house_row(house_id), include_private=True)})
 
+    @app.get("/api/admin/application-form")
+    @require_admin
+    def admin_get_application_form():
+        schema = current_application_schema()
+        db().commit()
+        return jsonify({"ok": True, "schema": schema, "default_schema": default_schema()})
+
+    @app.put("/api/admin/application-form")
+    @app.post("/api/admin/application-form")
+    @require_admin
+    def admin_save_application_form():
+        payload = request.get_json(silent=True) or {}
+        if payload.get("reset"):
+            schema = default_schema()
+        else:
+            incoming = payload.get("schema") if isinstance(payload.get("schema"), dict) else payload
+            schema, error = validate_schema(incoming)
+            if error:
+                return json_error(error)
+        save_schema(db(), schema, utc_now())
+        db().commit()
+        return jsonify({"ok": True, "schema": schema})
+
+    @app.post("/api/admin/applications/export-zip")
+    @require_admin
+    def admin_export_applications_zip():
+        payload = request.get_json(silent=True) or {}
+        if payload.get("all"):
+            rows = db().execute("SELECT * FROM applications ORDER BY created_at DESC").fetchall()
+        else:
+            ids = payload.get("ids") or []
+            if not isinstance(ids, list) or not ids:
+                return json_error("Select at least one application to download.")
+            placeholders = ",".join("?" for _ in ids)
+            rows = db().execute(
+                f"SELECT * FROM applications WHERE id IN ({placeholders}) ORDER BY created_at DESC",
+                [as_text(item) for item in ids],
+            ).fetchall()
+        if not rows:
+            return json_error("No applications found to download.", 404)
+        applications = [application_dict(row) for row in rows]
+        brand = as_text(get_settings().get("brand_name")) or "Openporch Homes"
+        blob = build_applications_zip(applications, app.config["UPLOAD_DIR"], brand_name=brand)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        return send_file(
+            io.BytesIO(blob),
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=f"openporch-applications-{stamp}.zip",
+        )
+
     @app.get("/api/admin/applications")
     @require_admin
     def admin_applications():
@@ -2711,6 +2823,35 @@ def create_app(test_config=None):
         if not row:
             return json_error("Application not found.", 404)
         return jsonify({"ok": True, "application": application_dict(row)})
+
+    @app.get("/api/admin/applications/<app_id>/pdf")
+    @require_admin
+    def admin_application_pdf(app_id):
+        row = db().execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        if not row:
+            return json_error("Application not found.", 404)
+        application = application_dict(row)
+        brand = as_text(get_settings().get("brand_name")) or "Openporch Homes"
+        blob = build_application_pdf(application, app.config["UPLOAD_DIR"], brand_name=brand)
+        filename = f"{application.get('reference_id') or app_id}.pdf"
+        return send_file(
+            io.BytesIO(blob),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=filename,
+        )
+
+    @app.get("/api/admin/applications/<app_id>/files/<filename>")
+    @require_admin
+    def admin_application_file(app_id, filename):
+        row = db().execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
+        if not row:
+            return json_error("Application not found.", 404)
+        path = attachment_path(app.config["UPLOAD_DIR"], app_id, filename)
+        if not path:
+            return json_error("File not found.", 404)
+        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        return send_from_directory(path.parent, path.name, mimetype=mime, as_attachment=False)
 
     @app.put("/api/admin/applications/<app_id>")
     @require_admin
@@ -2739,6 +2880,7 @@ def create_app(test_config=None):
             return json_error("Application not found.", 404)
         db().execute("DELETE FROM applications WHERE id = ?", (app_id,))
         db().commit()
+        cleanup_application_files(app.config["UPLOAD_DIR"], app_id)
         return jsonify({"ok": True})
 
     @app.get("/api/admin/chat/threads")

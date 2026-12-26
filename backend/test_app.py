@@ -1937,6 +1937,262 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(lookup_house["rent_price"], 3250)
         self.assertEqual([item["price"] for item in lookup_house["rent_comparisons"]], [3250, 3300])
 
+    def _custom_application_schema(self):
+        return {
+            "title": "Custom rental application",
+            "intro": "Please complete every required question.",
+            "fields": [
+                {"id": "full_name", "type": "short_text", "label": "Full name", "required": True},
+                {"id": "email", "type": "short_text", "label": "Email", "required": True},
+                {"id": "about", "type": "long_text", "label": "About you", "required": True},
+                {"id": "occupants", "type": "number", "label": "Occupants", "required": True, "min": 1},
+                {"id": "move_in_date", "type": "date", "label": "Move-in date", "required": True},
+                {"id": "has_pets", "type": "yes_no", "label": "Do you have pets?", "required": True},
+                {"id": "lease_term", "type": "dropdown", "label": "Lease term", "required": True, "options": ["12 months", "Flexible"]},
+                {"id": "contact_pref", "type": "single_select", "label": "Preferred contact", "required": True, "options": ["Email", "Phone"]},
+                {"id": "amenities", "type": "multi_select", "label": "Must-have amenities", "required": True, "options": ["Parking", "Yard", "Laundry"]},
+                {
+                    "id": "income_docs",
+                    "type": "file_upload",
+                    "label": "Income documents",
+                    "required": True,
+                    "multiple": True,
+                    "accept": ["image", "pdf", "document"],
+                },
+                {"id": "phone", "type": "short_text", "label": "Phone", "required": False},
+            ],
+        }
+
+    def test_application_form_schema_default_save_and_validation(self):
+        public = self.client.get("/api/application-form")
+        self.assertEqual(public.status_code, 200)
+        schema = public.get_json()["schema"]
+        self.assertEqual(schema["title"], "Rental application")
+        ids = [field["id"] for field in schema["fields"]]
+        self.assertIn("full_name", ids)
+        self.assertIn("email", ids)
+        self.assertIn("notes", ids)
+        denied = self.client.put("/api/admin/application-form", json={"schema": schema})
+        self.assertEqual(denied.status_code, 401)
+        token = self.login()
+        admin = self.client.get("/api/admin/application-form", headers=self.auth(token))
+        self.assertEqual(admin.status_code, 200)
+        self.assertTrue(admin.get_json()["default_schema"]["fields"])
+        custom = self._custom_application_schema()
+        custom["fields"] = list(reversed(custom["fields"]))
+        saved = self.client.put(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={"schema": custom},
+        )
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        saved_ids = [field["id"] for field in saved.get_json()["schema"]["fields"]]
+        self.assertEqual(saved_ids[0], "phone")
+        self.assertEqual(saved_ids[-1], "full_name")
+        public_saved = self.client.get("/api/application-form").get_json()["schema"]
+        types = {field["type"] for field in public_saved["fields"]}
+        self.assertEqual(
+            types,
+            {
+                "short_text",
+                "long_text",
+                "number",
+                "date",
+                "yes_no",
+                "dropdown",
+                "single_select",
+                "multi_select",
+                "file_upload",
+            },
+        )
+        posted = self.client.post(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={"schema": custom},
+        )
+        self.assertEqual(posted.status_code, 200)
+        bad_type = self.client.put(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={"schema": {"title": "Bad", "fields": [{"id": "x", "type": "slider", "label": "Nope"}]}},
+        )
+        self.assertEqual(bad_type.status_code, 400)
+        empty = self.client.put(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={"schema": {"title": "Empty", "fields": []}},
+        )
+        self.assertEqual(empty.status_code, 400)
+        missing_options = self.client.put(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={"schema": {"title": "Opts", "fields": [{"id": "choice", "type": "dropdown", "label": "Choice"}]}},
+        )
+        self.assertEqual(missing_options.status_code, 400)
+        duplicate = self.client.put(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={
+                "schema": {
+                    "title": "Dup",
+                    "fields": [
+                        {"id": "full_name", "type": "short_text", "label": "Name"},
+                        {"id": "full_name", "type": "short_text", "label": "Name again"},
+                    ],
+                }
+            },
+        )
+        self.assertEqual(duplicate.status_code, 400)
+
+    def test_dynamic_application_submit_pdf_and_zip(self):
+        import zipfile
+
+        token = self.login()
+        house_id = self._publish_house(title="Form House", address="9 Form St", city="Oakland")
+        schema = self._custom_application_schema()
+        saved = self.client.put(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={"schema": schema},
+        )
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        missing_file = self.client.post(
+            "/api/applications",
+            data={
+                "answers": json.dumps(
+                    {
+                        "full_name": "Mina Patel",
+                        "email": "mina@example.com",
+                        "about": "Quiet renter",
+                        "occupants": "2",
+                        "move_in_date": "2026-05-01",
+                        "has_pets": "no",
+                        "lease_term": "12 months",
+                        "contact_pref": "Email",
+                        "amenities": ["Parking", "Yard"],
+                        "phone": "510-555-0144",
+                    }
+                )
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(missing_file.status_code, 400)
+        submitted = self.client.post(
+            "/api/applications",
+            data={
+                "answers": json.dumps(
+                    {
+                        "full_name": "Mina Patel",
+                        "email": "mina@example.com",
+                        "about": "Quiet renter looking for a yard.",
+                        "occupants": "2",
+                        "move_in_date": "2026-05-01",
+                        "has_pets": "yes",
+                        "lease_term": "12 months",
+                        "contact_pref": "Email",
+                        "amenities": ["Parking", "Yard"],
+                        "phone": "510-555-0144",
+                        "house_id": house_id,
+                    }
+                ),
+                "house_id": house_id,
+                "file__income_docs": [
+                    (io.BytesIO(TINY_PNG), "paystub.png"),
+                    (io.BytesIO(b"%PDF-1.4 test document"), "offer.pdf"),
+                ],
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.get_json())
+        app_id = submitted.get_json()["id"]
+        listed = self.client.get("/api/admin/applications", headers=self.auth(token)).get_json()["applications"]
+        self.assertEqual(len(listed), 1)
+        application = listed[0]
+        self.assertEqual(application["full_name"], "Mina Patel")
+        self.assertEqual(application["email"], "mina@example.com")
+        self.assertEqual(application["file_count"], 2)
+        self.assertEqual(application["answers"]["has_pets"], "yes")
+        self.assertEqual(application["answers"]["amenities"], ["Parking", "Yard"])
+        self.assertEqual(application["form_snapshot"]["title"], "Custom rental application")
+        detail = self.client.get(f"/api/admin/applications/{app_id}", headers=self.auth(token)).get_json()["application"]
+        self.assertEqual(len(detail["attachments"]), 2)
+        upload_root = Path(self.app.config["UPLOAD_DIR"]) / "applications" / app_id
+        self.assertTrue(upload_root.exists())
+        stored = list(upload_root.iterdir())
+        self.assertEqual(len(stored), 2)
+        file_res = self.client.get(detail["attachments"][0]["url"], headers=self.auth(token))
+        self.assertEqual(file_res.status_code, 200)
+        denied_file = self.client.get(detail["attachments"][0]["url"])
+        self.assertEqual(denied_file.status_code, 401)
+
+        edited = self._custom_application_schema()
+        edited["fields"][0]["label"] = "Applicant legal name"
+        self.client.put("/api/admin/application-form", headers=self.auth(token), json={"schema": edited})
+        frozen = self.client.get(f"/api/admin/applications/{app_id}", headers=self.auth(token)).get_json()["application"]
+        self.assertEqual(frozen["form_snapshot"]["fields"][0]["label"], "Full name")
+
+        pdf = self.client.get(f"/api/admin/applications/{app_id}/pdf", headers=self.auth(token))
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.data.startswith(b"%PDF-"))
+        denied_pdf = self.client.get(f"/api/admin/applications/{app_id}/pdf")
+        self.assertEqual(denied_pdf.status_code, 401)
+
+        second = self.client.post(
+            "/api/applications",
+            data={
+                "answers": json.dumps(
+                    {
+                        "full_name": "Owen Brooks",
+                        "email": "owen@example.com",
+                        "about": "Relocating for work.",
+                        "occupants": "1",
+                        "move_in_date": "2026-06-15",
+                        "has_pets": "no",
+                        "lease_term": "Flexible",
+                        "contact_pref": "Phone",
+                        "amenities": ["Laundry"],
+                        "phone": "510-555-0199",
+                    }
+                ),
+                "file__income_docs": (io.BytesIO(TINY_PNG), "id-card.png"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(second.status_code, 201, second.get_json())
+        second_id = second.get_json()["id"]
+
+        selected = self.client.post(
+            "/api/admin/applications/export-zip",
+            headers=self.auth(token),
+            json={"ids": [app_id]},
+        )
+        self.assertEqual(selected.status_code, 200)
+        self.assertEqual(selected.mimetype, "application/zip")
+        with zipfile.ZipFile(io.BytesIO(selected.data)) as archive:
+            names = archive.namelist()
+            pdf_name = next(name for name in names if name.endswith("/application.pdf"))
+            self.assertTrue(archive.read(pdf_name).startswith(b"%PDF-"))
+            self.assertTrue(any("/attachments/" in name and name.endswith("paystub.png") for name in names))
+            self.assertTrue(any("/attachments/" in name and name.endswith("offer.pdf") for name in names))
+            self.assertFalse(any(second_id in name for name in names))
+
+        all_zip = self.client.post(
+            "/api/admin/applications/export-zip",
+            headers=self.auth(token),
+            json={"all": True},
+        )
+        self.assertEqual(all_zip.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(all_zip.data)) as archive:
+            names = archive.namelist()
+            folders = {name.split("/")[0] for name in names}
+            self.assertEqual(len(folders), 2)
+            self.assertTrue(any(app_id in folder for folder in folders))
+            self.assertTrue(any(second_id in folder for folder in folders))
+            self.assertEqual(sum(1 for name in names if name.endswith("/application.pdf")), 2)
+            self.assertTrue(any(name.endswith("id-card.png") for name in names))
+        denied_zip = self.client.post("/api/admin/applications/export-zip", json={"all": True})
+        self.assertEqual(denied_zip.status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

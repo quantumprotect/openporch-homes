@@ -307,31 +307,9 @@
           <button class="icon-btn" type="button" id="apply-close" aria-label="Close application form">✕</button>
         </div>
         <div class="apply-body">
-      <p class="lead">Tell us about the home you want and how to reach you. We never ask for a Social Security number, government ID, or payment details on this form.</p>
+      <p class="lead" id="apply-intro">Tell us about the home you want and how to reach you. We never ask for a Social Security number, government ID, or payment details on this form.</p>
       <form class="form-card" id="apply-form">
-        <div class="form-grid">
-          <label class="field"><span>Full name</span><input name="full_name" required autocomplete="name"></label>
-          <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
-          <label class="field"><span>Phone</span><input name="phone" type="tel" required autocomplete="tel"></label>
-          <label class="field"><span>Home</span>
-            <select name="house_id" id="apply-house"></select>
-          </label>
-          <label class="field"><span>Desired move-in date</span><input name="move_in_date" type="date"></label>
-          <label class="field"><span>Lease term</span>
-            <select name="lease_term">
-              <option>12 months</option>
-              <option>Month-to-month</option>
-              <option>6 months</option>
-              <option>Flexible</option>
-            </select>
-          </label>
-          <label class="field"><span>Occupants</span><input name="occupants" type="number" min="1" value="1"></label>
-          <label class="field"><span>Pets</span><input name="pets_details" placeholder="None, or describe pets"></label>
-          <label class="field"><span>Employment</span><input name="employment" placeholder="Role or employer"></label>
-          <label class="field"><span>Monthly income</span><input name="monthly_income" placeholder="Approximate monthly income"></label>
-          <label class="field full"><span>Current city / address</span><input name="current_address" autocomplete="street-address"></label>
-          <label class="field full"><span>Additional notes</span><textarea name="notes"></textarea></label>
-        </div>
+        <div class="form-grid" id="apply-fields"></div>
         <div class="form-actions">
           <button class="btn btn-primary" type="submit">Submit application</button>
         </div>

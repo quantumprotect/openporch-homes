@@ -1,7 +1,7 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [] };
 
   const $ = (id) => document.getElementById(id);
   const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
@@ -83,6 +83,7 @@
     if (tab === "pending") loadPending();
     if (tab === "houses") loadHouses();
     if (tab === "applications") loadApps();
+    if (tab === "form-builder") loadFormBuilder();
     if (tab === "renters") loadRenters();
     if (tab === "chat") loadThreads();
     if (tab === "settings") loadSettings();
@@ -216,24 +217,68 @@
     $("houses-list").innerHTML = state.houses.map((house) => editorHtml(house, false)).join("") || `<div class="card muted">No approved houses yet.</div>`;
   }
 
+  async function downloadAdminFile(path, options, filename) {
+    const headers = { ...(options.headers || {}) };
+    if (!(options.body instanceof FormData) && options.body) headers["Content-Type"] = "application/json";
+    if (state.token) headers.Authorization = "Bearer " + state.token;
+    const res = await fetch(API + path, { ...options, headers });
+    if (res.status === 401) {
+      logout();
+      throw new Error("Please sign in again.");
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "Download failed");
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function formatStamp(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function formatAnswer(field, value, application) {
+    if (!field) return value == null || value === "" ? "—" : String(value);
+    if (field.type === "file_upload") {
+      const files = (application.attachments || []).filter((item) => item.field_id === field.id);
+      return files.length ? files.map((item) => item.original_name || item.filename).join(", ") : "—";
+    }
+    if (field.type === "multi_select") return Array.isArray(value) && value.length ? value.join(", ") : "—";
+    if (field.type === "yes_no") return value === "yes" ? "Yes" : value === "no" ? "No" : "—";
+    if (field.options_source === "houses") return application.house_title || application.house_address || value || "—";
+    if (value == null || value === "" || (Array.isArray(value) && !value.length)) return "—";
+    return String(value);
+  }
+
   async function loadApps() {
     const status = $("app-status-filter").value;
     const data = await api("/api/admin/applications" + (status ? "?status=" + encodeURIComponent(status) : ""));
     state.apps = data.applications || [];
     $("app-list").innerHTML = state.apps.map((item) => `<article class="item">
       <div class="item-head">
+        <label class="choice app-select"><input type="checkbox" data-app-select="${item.id}" ${state.selectedApps.has(item.id) ? "checked" : ""}> Select</label>
         <div>
-          <strong>${escapeHtml(item.full_name)}</strong>
+          <strong>${escapeHtml(item.full_name || "Applicant")}</strong>
           <div class="muted">${escapeHtml(item.reference_id)} · ${escapeHtml(item.house_title || item.house_address || "No house selected")}</div>
         </div>
         <span class="muted">${escapeHtml(item.status)}</span>
       </div>
-      <div>${escapeHtml(item.email)} · ${escapeHtml(item.phone)}</div>
-      <div class="muted">Move-in ${escapeHtml(item.move_in_date || "n/a")} · ${escapeHtml(item.lease_term || "")} · Occupants ${item.occupants ?? "n/a"}</div>
-      <div class="muted">Pets: ${escapeHtml(item.pets_details || "n/a")} · ${escapeHtml(item.employment || "")} · Income ${escapeHtml(item.monthly_income || "n/a")}</div>
-      <div class="muted">${escapeHtml(item.current_address || "")}</div>
-      <p>${escapeHtml(item.notes || "")}</p>
+      <div>${escapeHtml(item.email || "No email")} · ${escapeHtml(item.phone || "No phone")}</div>
+      <div class="muted">Submitted ${escapeHtml(formatStamp(item.created_at))} · Files ${item.file_count || 0}</div>
       <div class="row">
+        <button class="btn btn-secondary" type="button" data-view-app="${item.id}">View Application</button>
+        <button class="btn btn-secondary" type="button" data-pdf-app="${item.id}">Download PDF</button>
         <select data-app-status="${item.id}">
           ${["new", "reviewing", "approved", "declined"].map((status) => `<option ${item.status === status ? "selected" : ""}>${status}</option>`).join("")}
         </select>
@@ -242,7 +287,222 @@
         <button class="btn btn-danger" type="button" data-del-app="${item.id}">Delete</button>
       </div>
     </article>`).join("") || `<div class="card muted">No applications yet.</div>`;
+    $("apps-select-all").checked = state.apps.length > 0 && state.apps.every((item) => state.selectedApps.has(item.id));
     await refreshStats();
+  }
+
+  async function openApplicationDetail(appId) {
+    const data = await api("/api/admin/applications/" + appId);
+    const item = data.application;
+    const snapshot = item.form_snapshot || { fields: [] };
+    const answers = item.answers || {};
+    state.applyPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+    state.applyPreviewUrls = [];
+    const answersHtml = (snapshot.fields || []).map((field) => `<div class="app-answer">
+      <strong>${escapeHtml(field.label)}</strong>
+      <div>${escapeHtml(formatAnswer(field, answers[field.id], item))}</div>
+    </div>`).join("") || `<p class="muted">No saved answers.</p>`;
+    $("app-detail-title").textContent = (item.full_name || "Applicant") + " · " + (item.reference_id || "");
+    $("app-detail-body").innerHTML = `
+      <p class="muted">${escapeHtml(item.email || "")} · ${escapeHtml(item.phone || "")}</p>
+      <p class="muted">${escapeHtml(item.house_title || item.house_address || "No house selected")} · ${escapeHtml(formatStamp(item.created_at))} · ${escapeHtml(item.status)}</p>
+      ${answersHtml}
+      <div class="app-files" id="app-detail-files"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn btn-primary" type="button" data-pdf-app="${item.id}">Download PDF</button>
+      </div>`;
+    $("app-detail-modal").hidden = false;
+    const filesWrap = $("app-detail-files");
+    for (const file of item.attachments || []) {
+      const card = document.createElement("div");
+      card.className = "app-file-card no-preview";
+      const link = document.createElement("a");
+      link.href = "#";
+      link.textContent = "Download " + (file.original_name || file.filename);
+      link.addEventListener("click", async (event) => {
+        event.preventDefault();
+        await downloadAdminFile(file.url, { method: "GET" }, file.original_name || file.filename);
+      });
+      if ((file.kind === "image") || String(file.content_type || "").startsWith("image/")) {
+        try {
+          const headers = {};
+          if (state.token) headers.Authorization = "Bearer " + state.token;
+          const res = await fetch(API + file.url, { headers });
+          if (res.ok) {
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            state.applyPreviewUrls.push(url);
+            const img = document.createElement("img");
+            img.src = url;
+            img.alt = file.original_name || "Uploaded image";
+            card.classList.remove("no-preview");
+            card.appendChild(img);
+          }
+        } catch (_err) {}
+      }
+      card.appendChild(link);
+      filesWrap.appendChild(card);
+    }
+  }
+
+  const FIELD_TYPES = [
+    ["short_text", "Short text"],
+    ["long_text", "Long text"],
+    ["number", "Number"],
+    ["date", "Date selection"],
+    ["yes_no", "Yes or No"],
+    ["dropdown", "Drop down menu"],
+    ["single_select", "One option selection"],
+    ["multi_select", "Multiple option selection"],
+    ["file_upload", "Image & file upload"],
+  ];
+
+  function fieldTypeLabel(type) {
+    const found = FIELD_TYPES.find((item) => item[0] === type);
+    return found ? found[1] : type;
+  }
+
+  function newFieldId(label) {
+    const existing = new Set((state.formSchema.fields || []).map((field) => field.id));
+    let base = String(label || "field").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "field";
+    if (!/^[a-z]/.test(base)) base = "field_" + base;
+    let candidate = base.slice(0, 64);
+    let index = 2;
+    while (existing.has(candidate)) {
+      candidate = (base.slice(0, 60) + "_" + index).slice(0, 64);
+      index += 1;
+    }
+    return candidate;
+  }
+
+  function blankField(type) {
+    const label = fieldTypeLabel(type);
+    const field = {
+      id: newFieldId(label),
+      type,
+      label,
+      required: false,
+      placeholder: "",
+      help_text: "",
+      options: ["dropdown", "single_select", "multi_select"].includes(type) ? ["Option 1", "Option 2"] : [],
+      multiple: type === "file_upload",
+      accept: type === "file_upload" ? ["image", "pdf", "document"] : [],
+      options_source: "",
+      maps_to: "",
+    };
+    field.maps_to = field.id;
+    return field;
+  }
+
+  function selectedField() {
+    return (state.formSchema.fields || []).find((field) => field.id === state.selectedFieldId) || null;
+  }
+
+  function renderBuilderPreview() {
+    const schema = state.formSchema || { fields: [] };
+    $("builder-preview").innerHTML = `<strong>${escapeHtml(schema.title || "Rental application")}</strong>
+      <p class="muted">${escapeHtml(schema.intro || "")}</p>` + (schema.fields || []).map((field) => {
+      if (field.type === "long_text") return `<label class="field"><span>${escapeHtml(field.label)}</span><textarea disabled placeholder="${escapeHtml(field.placeholder || "")}"></textarea></label>`;
+      if (field.type === "dropdown") return `<label class="field"><span>${escapeHtml(field.label)}</span><select disabled><option>${escapeHtml(field.placeholder || "Select")}</option>${(field.options || []).map((option) => `<option>${escapeHtml(option)}</option>`).join("")}</select></label>`;
+      if (field.type === "yes_no") return `<div class="field"><span>${escapeHtml(field.label)}</span><div>Yes / No</div></div>`;
+      if (field.type === "single_select" || field.type === "multi_select") return `<div class="field"><span>${escapeHtml(field.label)}</span><div>${(field.options || []).map((option) => escapeHtml(option)).join(" · ")}</div></div>`;
+      if (field.type === "file_upload") return `<div class="field"><span>${escapeHtml(field.label)}</span><div class="muted">${field.multiple ? "Multiple files" : "One file"} · ${(field.accept || []).join(", ")}</div></div>`;
+      return `<label class="field"><span>${escapeHtml(field.label)}</span><input disabled placeholder="${escapeHtml(field.placeholder || field.type)}"></label>`;
+    }).join("");
+  }
+
+  function renderBuilderEditor() {
+    const field = selectedField();
+    if (!field) {
+      $("builder-editor").innerHTML = `<p class="muted">Select a field to edit its label, help text, required setting, and options.</p>`;
+      return;
+    }
+    const optionEditor = ["dropdown", "single_select", "multi_select"].includes(field.type) && field.options_source !== "houses"
+      ? `<div class="field"><span>Options</span>${(field.options || []).map((option, index) => `<div class="option-row">
+          <input data-option-index="${index}" value="${escapeHtml(option)}">
+          <button class="btn btn-secondary" type="button" data-option-up="${index}">Up</button>
+          <button class="btn btn-secondary" type="button" data-option-down="${index}">Down</button>
+          <button class="btn btn-danger" type="button" data-option-del="${index}">Remove</button>
+        </div>`).join("")}
+        <button class="btn btn-secondary" type="button" id="builder-add-option">Add option</button></div>`
+      : field.options_source === "houses" ? `<p class="muted">This drop down lists currently published homes.</p>` : "";
+    const fileEditor = field.type === "file_upload" ? `
+      <label class="choice"><input type="checkbox" id="builder-multiple" ${field.multiple ? "checked" : ""}> Allow multiple images/files</label>
+      <div class="field"><span>Accepted file types</span>
+        <label class="choice"><input type="checkbox" data-accept="image" ${(field.accept || []).includes("image") ? "checked" : ""}> Images</label>
+        <label class="choice"><input type="checkbox" data-accept="pdf" ${(field.accept || []).includes("pdf") ? "checked" : ""}> PDFs</label>
+        <label class="choice"><input type="checkbox" data-accept="document" ${(field.accept || []).includes("document") ? "checked" : ""}> Documents</label>
+      </div>` : "";
+    $("builder-editor").innerHTML = `
+      <label class="field"><span>Question / label</span><input id="builder-label" value="${escapeHtml(field.label)}"></label>
+      <label class="field"><span>Placeholder / help text</span><input id="builder-placeholder" value="${escapeHtml(field.placeholder || "")}"></label>
+      <label class="field"><span>Help text</span><textarea id="builder-help">${escapeHtml(field.help_text || "")}</textarea></label>
+      <label class="choice"><input type="checkbox" id="builder-required" ${field.required ? "checked" : ""}> Required</label>
+      ${optionEditor}
+      ${fileEditor}
+      <div class="row">
+        <button class="btn btn-secondary" type="button" id="builder-duplicate">Duplicate field</button>
+        <button class="btn btn-danger" type="button" id="builder-delete">Delete field</button>
+      </div>`;
+  }
+
+  function renderFormBuilder() {
+    const schema = state.formSchema;
+    if (!schema) return;
+    $("builder-title").value = schema.title || "";
+    $("builder-intro").value = schema.intro || "";
+    $("builder-add-types").innerHTML = FIELD_TYPES.map(([type, label]) =>
+      `<button class="chip" type="button" data-add-field="${type}">${escapeHtml(label)}</button>`
+    ).join("");
+    $("builder-fields").innerHTML = (schema.fields || []).map((field, index) => `<article class="builder-field ${field.id === state.selectedFieldId ? "active" : ""}" draggable="true" data-field-id="${field.id}">
+      <div class="builder-field-head">
+        <div>
+          <div class="builder-type">${escapeHtml(fieldTypeLabel(field.type))}</div>
+          <strong>${escapeHtml(field.label)}</strong>
+          <div class="muted">${field.required ? "Required" : "Optional"} · ${index + 1} of ${schema.fields.length}</div>
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn btn-secondary" type="button" data-move-field="${field.id}" data-dir="-1">Move Up</button>
+        <button class="btn btn-secondary" type="button" data-move-field="${field.id}" data-dir="1">Move Down</button>
+        <button class="btn btn-secondary" type="button" data-select-field="${field.id}">Edit</button>
+      </div>
+    </article>`).join("") || `<p class="muted">No fields yet. Add a field to start.</p>`;
+    renderBuilderEditor();
+    renderBuilderPreview();
+  }
+
+  async function loadFormBuilder() {
+    const data = await api("/api/admin/application-form");
+    state.formSchema = data.schema;
+    state.defaultSchema = data.default_schema;
+    if (!state.selectedFieldId && state.formSchema.fields[0]) state.selectedFieldId = state.formSchema.fields[0].id;
+    renderFormBuilder();
+  }
+
+  function moveField(fieldId, direction) {
+    const fields = state.formSchema.fields;
+    const index = fields.findIndex((field) => field.id === fieldId);
+    const next = index + direction;
+    if (index < 0 || next < 0 || next >= fields.length) return;
+    const [item] = fields.splice(index, 1);
+    fields.splice(next, 0, item);
+    renderFormBuilder();
+  }
+
+  function syncEditorIntoField() {
+    const field = selectedField();
+    if (!field || !$("builder-label")) return;
+    field.label = $("builder-label").value.trim() || field.label;
+    field.placeholder = $("builder-placeholder").value;
+    field.help_text = $("builder-help").value;
+    field.required = $("builder-required").checked;
+    if ($("builder-multiple")) field.multiple = $("builder-multiple").checked;
+    const acceptBoxes = [...document.querySelectorAll("[data-accept]")];
+    if (acceptBoxes.length) field.accept = acceptBoxes.filter((box) => box.checked).map((box) => box.getAttribute("data-accept"));
+    document.querySelectorAll("[data-option-index]").forEach((input) => {
+      field.options[Number(input.getAttribute("data-option-index"))] = input.value;
+    });
   }
 
   async function loadThreads() {
@@ -629,6 +889,8 @@
     const removeRent = event.target.closest("[data-remove-rent]");
     const saveApp = event.target.closest("[data-save-app]");
     const delApp = event.target.closest("[data-del-app]");
+    const viewApp = event.target.closest("[data-view-app]");
+    const pdfApp = event.target.closest("[data-pdf-app]");
     const threadBtn = event.target.closest("[data-thread]");
     try {
       if (approve) {
@@ -703,6 +965,12 @@
       if (delApp && confirm("Delete this application?")) {
         await api("/api/admin/applications/" + delApp.getAttribute("data-del-app"), { method: "DELETE" });
         loadApps();
+      }
+      if (viewApp) await openApplicationDetail(viewApp.getAttribute("data-view-app"));
+      if (pdfApp) {
+        const id = pdfApp.getAttribute("data-pdf-app");
+        const item = state.apps.find((app) => app.id === id);
+        await downloadAdminFile("/api/admin/applications/" + id + "/pdf", { method: "GET" }, ((item && item.reference_id) || id) + ".pdf");
       }
       if (threadBtn) openThread(threadBtn.getAttribute("data-thread"), true);
     } catch (err) {
@@ -843,6 +1111,186 @@
   $("house-search").addEventListener("input", loadHouses);
   $("house-status-filter").addEventListener("change", loadHouses);
   $("app-status-filter").addEventListener("change", loadApps);
+  $("apps-select-all").addEventListener("change", () => {
+    if ($("apps-select-all").checked) state.apps.forEach((item) => state.selectedApps.add(item.id));
+    else state.apps.forEach((item) => state.selectedApps.delete(item.id));
+    loadApps();
+  });
+  $("app-list").addEventListener("change", (event) => {
+    const box = event.target.closest("[data-app-select]");
+    if (!box) return;
+    const id = box.getAttribute("data-app-select");
+    if (box.checked) state.selectedApps.add(id);
+    else state.selectedApps.delete(id);
+    $("apps-select-all").checked = state.apps.length > 0 && state.apps.every((item) => state.selectedApps.has(item.id));
+  });
+  $("apps-download-selected").addEventListener("click", async () => {
+    const ids = [...state.selectedApps];
+    if (!ids.length) {
+      alert("Select at least one application.");
+      return;
+    }
+    try {
+      await downloadAdminFile("/api/admin/applications/export-zip", { method: "POST", body: JSON.stringify({ ids }) }, "openporch-applications-selected.zip");
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+  $("apps-download-all").addEventListener("click", async () => {
+    try {
+      await downloadAdminFile("/api/admin/applications/export-zip", { method: "POST", body: JSON.stringify({ all: true }) }, "openporch-applications-all.zip");
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+  $("app-detail-close").addEventListener("click", () => { $("app-detail-modal").hidden = true; });
+  $("app-detail-modal").addEventListener("click", (event) => {
+    if (event.target.id === "app-detail-modal") $("app-detail-modal").hidden = true;
+  });
+
+  $("builder-save").addEventListener("click", async () => {
+    $("builder-error").hidden = true;
+    $("builder-status").hidden = true;
+    syncEditorIntoField();
+    state.formSchema.title = $("builder-title").value.trim() || "Rental application";
+    state.formSchema.intro = $("builder-intro").value;
+    try {
+      const data = await api("/api/admin/application-form", { method: "PUT", body: JSON.stringify({ schema: state.formSchema }) });
+      state.formSchema = data.schema;
+      $("builder-status").hidden = false;
+      renderFormBuilder();
+    } catch (err) {
+      $("builder-error").hidden = false;
+      $("builder-error").textContent = err.message;
+    }
+  });
+  $("builder-reset").addEventListener("click", async () => {
+    if (!confirm("Reset the application form to the default template?")) return;
+    const data = await api("/api/admin/application-form", { method: "POST", body: JSON.stringify({ reset: true }) });
+    state.formSchema = data.schema;
+    state.selectedFieldId = state.formSchema.fields[0] ? state.formSchema.fields[0].id : "";
+    $("builder-status").hidden = false;
+    $("builder-status").textContent = "Default template restored.";
+    renderFormBuilder();
+  });
+  $("builder-title").addEventListener("input", () => {
+    if (!state.formSchema) return;
+    state.formSchema.title = $("builder-title").value;
+    renderBuilderPreview();
+  });
+  $("builder-intro").addEventListener("input", () => {
+    if (!state.formSchema) return;
+    state.formSchema.intro = $("builder-intro").value;
+    renderBuilderPreview();
+  });
+  $("panel-form-builder").addEventListener("click", (event) => {
+    const add = event.target.closest("[data-add-field]");
+    const select = event.target.closest("[data-select-field], [data-field-id]");
+    const move = event.target.closest("[data-move-field]");
+    if (add) {
+      syncEditorIntoField();
+      const field = blankField(add.getAttribute("data-add-field"));
+      state.formSchema.fields.push(field);
+      state.selectedFieldId = field.id;
+      renderFormBuilder();
+      return;
+    }
+    if (move) {
+      syncEditorIntoField();
+      moveField(move.getAttribute("data-move-field"), Number(move.getAttribute("data-dir")));
+      return;
+    }
+    if (event.target.closest("[data-option-up], [data-option-down], [data-option-del], #builder-add-option, #builder-duplicate, #builder-delete")) {
+      syncEditorIntoField();
+      const field = selectedField();
+      if (!field) return;
+      const up = event.target.closest("[data-option-up]");
+      const down = event.target.closest("[data-option-down]");
+      const del = event.target.closest("[data-option-del]");
+      if (up) {
+        const index = Number(up.getAttribute("data-option-up"));
+        if (index > 0) {
+          const [item] = field.options.splice(index, 1);
+          field.options.splice(index - 1, 0, item);
+        }
+      }
+      if (down) {
+        const index = Number(down.getAttribute("data-option-down"));
+        if (index < field.options.length - 1) {
+          const [item] = field.options.splice(index, 1);
+          field.options.splice(index + 1, 0, item);
+        }
+      }
+      if (del) field.options.splice(Number(del.getAttribute("data-option-del")), 1);
+      if (event.target.closest("#builder-add-option")) field.options.push("Option " + (field.options.length + 1));
+      if (event.target.closest("#builder-duplicate")) {
+        const copy = JSON.parse(JSON.stringify(field));
+        copy.id = newFieldId(field.label + " copy");
+        copy.maps_to = copy.id;
+        copy.label = field.label + " copy";
+        const index = state.formSchema.fields.findIndex((item) => item.id === field.id);
+        state.formSchema.fields.splice(index + 1, 0, copy);
+        state.selectedFieldId = copy.id;
+      }
+      if (event.target.closest("#builder-delete") && confirm("Delete this field?")) {
+        state.formSchema.fields = state.formSchema.fields.filter((item) => item.id !== field.id);
+        state.selectedFieldId = state.formSchema.fields[0] ? state.formSchema.fields[0].id : "";
+      }
+      renderFormBuilder();
+      return;
+    }
+    if (select && event.target.closest(".builder-field")) {
+      syncEditorIntoField();
+      state.selectedFieldId = select.getAttribute("data-select-field") || select.getAttribute("data-field-id");
+      renderFormBuilder();
+    }
+  });
+  $("panel-form-builder").addEventListener("input", (event) => {
+    if (!event.target.closest("#builder-editor")) return;
+    syncEditorIntoField();
+    renderBuilderPreview();
+    const field = selectedField();
+    const card = field && document.querySelector(`[data-field-id="${field.id}"] strong`);
+    if (card) card.textContent = field.label;
+  });
+  $("panel-form-builder").addEventListener("change", (event) => {
+    if (!event.target.closest("#builder-editor")) return;
+    syncEditorIntoField();
+    renderBuilderPreview();
+  });
+  let dragFieldId = "";
+  $("builder-fields").addEventListener("dragstart", (event) => {
+    const card = event.target.closest("[data-field-id]");
+    if (!card) return;
+    dragFieldId = card.getAttribute("data-field-id");
+    card.classList.add("dragging");
+  });
+  $("builder-fields").addEventListener("dragend", (event) => {
+    const card = event.target.closest("[data-field-id]");
+    if (card) card.classList.remove("dragging");
+    document.querySelectorAll(".builder-field.drop-target").forEach((node) => node.classList.remove("drop-target"));
+  });
+  $("builder-fields").addEventListener("dragover", (event) => {
+    const card = event.target.closest("[data-field-id]");
+    if (!card) return;
+    event.preventDefault();
+    card.classList.add("drop-target");
+  });
+  $("builder-fields").addEventListener("drop", (event) => {
+    const card = event.target.closest("[data-field-id]");
+    if (!card || !dragFieldId) return;
+    event.preventDefault();
+    const targetId = card.getAttribute("data-field-id");
+    if (targetId === dragFieldId) return;
+    const fields = state.formSchema.fields;
+    const from = fields.findIndex((field) => field.id === dragFieldId);
+    const to = fields.findIndex((field) => field.id === targetId);
+    if (from < 0 || to < 0) return;
+    const [item] = fields.splice(from, 1);
+    fields.splice(to, 0, item);
+    dragFieldId = "";
+    renderFormBuilder();
+  });
 
   $("admin-reply").addEventListener("submit", async (event) => {
     event.preventDefault();

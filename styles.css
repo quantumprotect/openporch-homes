@@ -197,7 +197,7 @@ input, select, textarea { caret-color: var(--terracotta); }
 }
 .search-panel .btn { grid-column: 1 / -1; justify-self: start; min-width: 160px; }
 .search-panel label { display: flex; flex-direction: column; gap: 6px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
-.search-panel input, .search-panel select, .field input, .field select, .field textarea {
+.search-panel input, .search-panel select, .field input:not([type="radio"]):not([type="checkbox"]), .field select, .field textarea {
   min-height: 44px;
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -205,7 +205,7 @@ input, select, textarea { caret-color: var(--terracotta); }
   background: #fff;
   transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
 }
-.search-panel input:focus, .search-panel select:focus, .field input:focus, .field select:focus, .field textarea:focus {
+.search-panel input:focus, .search-panel select:focus, .field input:not([type="radio"]):not([type="checkbox"]):focus, .field select:focus, .field textarea:focus {
   border-color: var(--teal);
   box-shadow: 0 0 0 3px rgba(47, 111, 106, 0.16);
   outline: none;
@@ -259,6 +259,47 @@ input, select, textarea { caret-color: var(--terracotta); }
 .apply-card { width: min(760px, 100%); }
 .apply-body { padding: 16px; }
 .apply-body .form-card { box-shadow: none; }
+.apply-choice-list { display: grid; gap: 8px; }
+.apply-choice-list label {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+  font-weight: 500;
+}
+.apply-choice-list input[type="radio"],
+.apply-choice-list input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+  accent-color: var(--terracotta);
+  flex: 0 0 auto;
+}
+.field input[type="file"] { padding: 8px; }
+.apply-file-list { display: grid; gap: 8px; margin-top: 8px; }
+.apply-file-item {
+  display: grid;
+  grid-template-columns: 64px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 6px;
+  background: #fff;
+}
+.apply-file-item img { width: 64px; height: 48px; object-fit: cover; border-radius: 6px; background: #efe3d2; }
+.apply-file-fallback {
+  width: 64px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: #efe3d2;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--muted);
+}
 .area-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .hood-grid, .market-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .steps, .why-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }

@@ -19,7 +19,7 @@ On localhost, `config.js` points the site at `http://127.0.0.1:5010`. For produc
 
 House and neighborhood photography in `site-design.json` is for site design only. Live rental listings come from the Flask API after an admin publishes them. If no live homes match an area or filter, the homepage shows a warm empty state.
 
-The public homepage no longer links to Admin. Open `admin.html` directly. The rental application form opens from the homepage CTA instead of sitting expanded on the page.
+The public homepage no longer links to Admin. Open `admin.html` directly. The rental application form opens from the homepage CTA instead of sitting expanded on the page. Admins can redesign that form in **Application Form Builder**, then review, PDF-download, or ZIP-export saved applications.
 
 Admin → Site & Contact Settings includes **Website Theme** (Default or Christmas) and an independent **Holiday Special Rental Offer** banner toggle. The Christmas theme restyles the public site and adds gentle snowfall; switching back to Default removes that styling. The holiday banner appears on the homepage and in Saved Houses while it is enabled.
 
