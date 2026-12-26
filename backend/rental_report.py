@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 LOG = logging.getLogger("openporch.rental_report")
 
@@ -138,6 +139,15 @@ SKIP_AMENITY_VALUES = {"no", "none", "unfurnished", "n/a"}
 OPTIONAL_REPORT_KEYS = {"OTHER_SITE_RENT_PRICES", "COMPETITOR_RENT_PRICES"}
 RENT_COMPARISON_KEYS = ("OTHER_SITE_RENT_PRICES", "COMPETITOR_RENT_PRICES")
 MAX_RENT_COMPARISONS = 20
+MAX_HOUSE_IMAGES = 40
+ZILLOW_IMAGE_HOSTS = ("zillowstatic.com", "zillow.com", "zillow.net")
+REDFIN_IMAGE_HOSTS = ("cdn-redfin.com", "redfin.com")
+RENT_IMAGE_HOSTS = (
+    "rent.com",
+    "rentcafe.com",
+    "forrent.com",
+    "rentpath.com",
+)
 
 
 class ReportParseError(ValueError):
@@ -200,6 +210,61 @@ def extract_urls(value):
             seen.add(url)
             ordered.append(url)
     return ordered
+
+
+def _host_matches(host, suffixes):
+    host = (host or "").lower().rstrip(".")
+    return any(host == suffix or host.endswith("." + suffix) for suffix in suffixes)
+
+
+def image_source_family(url):
+    host = (urlparse(str(url or "")).hostname or "").lower().rstrip(".")
+    if not host:
+        return ""
+    if _host_matches(host, ZILLOW_IMAGE_HOSTS):
+        return "zillow"
+    if _host_matches(host, REDFIN_IMAGE_HOSTS):
+        return "redfin"
+    if _host_matches(host, RENT_IMAGE_HOSTS):
+        return "rent"
+    parts = [part for part in host.split(".") if part]
+    if len(parts) >= 2:
+        return ".".join(parts[-2:])
+    return host
+
+
+def select_single_source_image_urls(urls, limit=MAX_HOUSE_IMAGES):
+    cleaned = []
+    seen = set()
+    for item in urls or []:
+        url = str(item or "").strip()
+        if not (url.startswith("http://") or url.startswith("https://")):
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        cleaned.append(url)
+    if not cleaned:
+        return []
+    groups = {}
+    order = []
+    for url in cleaned:
+        family = image_source_family(url) or url
+        if family not in groups:
+            groups[family] = []
+            order.append(family)
+        groups[family].append(url)
+    if "zillow" in groups:
+        chosen = groups["zillow"]
+    elif "redfin" in groups:
+        chosen = groups["redfin"]
+    elif "rent" in groups:
+        chosen = groups["rent"]
+    else:
+        chosen_family = max(order, key=lambda family: (len(groups[family]), -order.index(family)))
+        chosen = groups[chosen_family]
+    cap = MAX_HOUSE_IMAGES if limit is None else max(0, int(limit))
+    return chosen[:cap]
 
 
 def parse_money(value):
@@ -318,30 +383,6 @@ def _dedupe_rent_comparisons(items):
         if len(ordered) >= MAX_RENT_COMPARISONS:
             break
     return ordered
-
-
-def _positive_rent(value):
-    number = _comparison_price(value)
-    if number is None or number <= 0:
-        return None
-    return number
-
-
-def lowest_official_rent(reported_rent, comparisons):
-    candidates = []
-    reported = _positive_rent(reported_rent)
-    if reported is not None:
-        candidates.append(reported)
-    for item in comparisons or []:
-        price = _positive_rent(item.get("price") if isinstance(item, dict) else item)
-        if price is not None:
-            candidates.append(price)
-    if not candidates:
-        return reported_rent if reported_rent not in (None, "") else None
-    lowest = min(candidates)
-    if isinstance(lowest, float) and lowest.is_integer():
-        return int(lowest)
-    return lowest
 
 
 def rent_comparisons_from_fields(fields):
@@ -511,27 +552,15 @@ def map_report_fields(fields, fallback_address="", property_index=1):
         )
     comparisons = rent_comparisons_from_fields(fields)
     rent = parse_money(fields.get("MONTHLY_RENT_USD"))
-    if rent is None and not comparisons:
+    if rent is None:
         rent = parse_money(fields.get("ESTIMATED_RENT_USD"))
         if rent is not None:
             warnings.append(f"Property {property_index} used ESTIMATED_RENT_USD because MONTHLY_RENT_USD was empty.")
-    lowest = lowest_official_rent(rent, comparisons)
-    if lowest is not None and lowest != rent:
-        if rent is None:
-            warnings.append(
-                f"Property {property_index} used the lowest source rent {lowest} because MONTHLY_RENT_USD was empty."
-            )
-        else:
-            warnings.append(
-                f"Property {property_index} set official rent to the lowest source amount {lowest} instead of {rent}."
-            )
-        rent = lowest
-    elif lowest is not None:
-        rent = lowest
     photo_urls = []
     primary = extract_urls(fields.get("PRIMARY_IMAGE_URL"))
     photo_urls.extend(primary)
     photo_urls.extend(url for url in extract_urls(fields.get("ALL_IMAGE_URLS")) if url not in photo_urls)
+    photo_urls = select_single_source_image_urls(photo_urls)
     tour_urls = extract_urls(fields.get("VIRTUAL_TOUR_3D_URLS"))
     video_urls = extract_urls(fields.get("VIDEO_TOUR_URLS"))
     listing_url = ""

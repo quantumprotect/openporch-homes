@@ -84,7 +84,7 @@
         </div>
         <div class="card prompt-builder" id="prompt-card">
           <h3>Copyable Prompt Builder</h3>
-          <p class="lead">Paste a California address, or add more addresses. The complete California Rental Report prompt updates live with numbered addresses, ready to copy into any AI. The prompt now asks each lookup to record the listed rent found on every rental website it checks.</p>
+          <p class="lead">Paste a California address, or add more addresses. The complete California Rental Report prompt updates live with numbered addresses, ready to copy into any AI. The prompt asks each lookup to report the official rent — typically Zillow, Redfin, Rent.com, or the top real estate website — record other sites’ rents, and collect accurate photo URLs from one source only, preferring Zillow, then Redfin, then Rent.com.</p>
           <div id="prompt-address-list">
             <div class="prompt-address-row">
               <label class="field"><span>Address 1</span><input class="prompt-address" type="text" placeholder="123 Main St, Oakland, CA" autocomplete="street-address"></label>
@@ -129,6 +129,7 @@
             <label class="field"><span>City</span><input name="city" id="manual-city"></label>
             <label class="field"><span>ZIP</span><input name="zip_code" id="manual-zip"></label>
             <label class="field"><span>Monthly rent</span><input name="rent_price" inputmode="decimal" placeholder="2400"></label>
+            <label class="field"><span>Lease term</span><input name="lease_term" value="1 year"></label>
             <label class="field"><span>Start as</span>
               <select name="status"><option value="pending">Pending review</option><option value="delisted">Houses list (unlisted)</option></select>
             </label>
@@ -325,7 +326,12 @@
             <label class="field"><span>Minimum amount</span><input name="auto_price_review_min" id="auto-price-review-min" type="number" min="50" step="50" value="50" inputmode="numeric"></label>
             <label class="field"><span>Maximum amount</span><input name="auto_price_review_max" id="auto-price-review-max" type="number" min="50" step="50" value="200" inputmode="numeric"></label>
           </div>
-          <p class="review-preview" id="auto-price-review-preview">When enabled, newly added homes will randomly subtract $50, $100, $150, or $200 from the official rent before review.</p>
+          <div class="editor review-range">
+            <label class="field"><span>Minimum rent fallback min</span><input name="auto_price_review_floor_min" id="auto-price-review-floor-min" type="number" min="50" step="50" value="1800" inputmode="numeric"></label>
+            <label class="field"><span>Minimum rent fallback max</span><input name="auto_price_review_floor_max" id="auto-price-review-floor-max" type="number" min="50" step="50" value="1950" inputmode="numeric"></label>
+          </div>
+          <p class="muted">Minimum Rent Fallback Range: if the auto-reviewed rent falls below the minimum, a clean $50 or $100 amount inside this range is used instead.</p>
+          <p class="review-preview" id="auto-price-review-preview">When enabled, newly added homes will randomly subtract $50, $100, $150, or $200 from the official rent before review. If the reviewed rent falls below $1,800, a clean $50/$100 amount between $1,800 and $1,950 is picked instead.</p>
           <button class="btn btn-primary" type="submit">Save auto price review</button>
           <p class="ok" id="auto-price-review-status" hidden>Auto price review settings saved.</p>
           <p class="err" id="auto-price-review-error" hidden></p>

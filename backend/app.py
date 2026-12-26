@@ -58,8 +58,8 @@ from rental_report import (
     parse_json_houses,
     parse_rent_comparisons,
     parse_rental_report,
-    lowest_official_rent,
     rent_comparisons_from_fields,
+    select_single_source_image_urls,
 )
 from price_review import (
     AUTO_PRICE_REVIEW_KEYS,
@@ -80,6 +80,8 @@ GEMINI_TIMEOUT_SECONDS = 120
 GEMINI_MAX_OUTPUT_TOKENS = 16384
 
 HOUSE_STATUSES = ("pending", "delisted", "public")
+DEFAULT_LEASE_TERM = "1 year"
+UNSPECIFIED_LEASE_TERMS = {"", "n/a", "na", "none", "null", "nil", "-", "—", "unspecified"}
 APPLICATION_STATUSES = ("new", "reviewing", "approved", "declined")
 HOUSE_FIELDS = (
     "title",
@@ -170,7 +172,8 @@ DEFAULT_SETTINGS = {
 GEO_TIMEOUT = 2.5
 GEMINI_BACKOFF = (2, 5, 10)
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-IMAGE_TIMEOUT = 10
+IMAGE_TIMEOUT = 12
+MAX_HOUSE_IMAGES = 40
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -192,6 +195,13 @@ BOT_UA_RE = re.compile(
     r"whatsapp|telegrambot|preview|wget|curl|python-requests|httpclient",
     re.I,
 )
+
+
+def default_lease_term(value):
+    text = "" if value is None else str(value).strip()
+    if text.lower() in UNSPECIFIED_LEASE_TERMS:
+        return DEFAULT_LEASE_TERM
+    return text
 
 
 def utc_now():
@@ -1359,12 +1369,39 @@ def create_app(test_config=None):
             "cover": False,
         }
 
+    def image_download_headers(url):
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        headers = {
+            "User-Agent": BROWSER_UA,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        if host == "zillowstatic.com" or host.endswith(".zillowstatic.com") or host == "zillow.com" or host.endswith(".zillow.com"):
+            headers["Referer"] = "https://www.zillow.com/"
+        elif host == "cdn-redfin.com" or host.endswith(".cdn-redfin.com") or host == "redfin.com" or host.endswith(".redfin.com"):
+            headers["Referer"] = "https://www.redfin.com/"
+        elif (
+            host == "rent.com"
+            or host.endswith(".rent.com")
+            or host == "rentcafe.com"
+            or host.endswith(".rentcafe.com")
+            or host == "forrent.com"
+            or host.endswith(".forrent.com")
+            or host == "rentpath.com"
+            or host.endswith(".rentpath.com")
+        ):
+            headers["Referer"] = "https://www.rent.com/"
+        elif parsed.scheme and parsed.netloc:
+            headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
+        return headers
+
     def download_image(url):
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"}:
             LOG.warning("image download skipped url=%s reason=unsupported url", url)
             return None, "unsupported url"
-        req = Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "image/*,*/*;q=0.8"})
+        req = Request(url, headers=image_download_headers(url))
         try:
             with urlopen(req, timeout=IMAGE_TIMEOUT) as resp:
                 status = int(getattr(resp, "status", 200) or 200)
@@ -1404,7 +1441,7 @@ def create_app(test_config=None):
     def attach_downloaded_photos(photo_urls):
         photos = []
         skipped = []
-        urls = as_url_list(photo_urls)
+        urls = select_single_source_image_urls(as_url_list(photo_urls), limit=MAX_HOUSE_IMAGES)
         if not urls:
             LOG.info("no image URLs to download")
             return photos, skipped
@@ -1621,7 +1658,7 @@ def create_app(test_config=None):
 
     def normalize_lookup(data, fallback_address):
         amenities = as_amenities(data.get("amenities"))
-        photo_urls = as_url_list(data.get("photo_urls"))
+        photo_urls = select_single_source_image_urls(as_url_list(data.get("photo_urls")))
         state = as_text(data.get("state")) or "CA"
         if len(state) > 2:
             state = "CA" if "california" in state.lower() else state[:2].upper()
@@ -1634,7 +1671,7 @@ def create_app(test_config=None):
             "state": state or "CA",
             "zip_code": as_text(data.get("zip_code") or data.get("zip")),
             "neighborhood": as_text(data.get("neighborhood")),
-            "rent_price": lowest_official_rent(reported_rent, comparisons),
+            "rent_price": reported_rent,
             "deposit": as_number(data.get("deposit")),
             "beds": as_number(data.get("beds")),
             "baths": as_number(data.get("baths")),
@@ -1666,6 +1703,7 @@ def create_app(test_config=None):
         rent_price = reviewed["rent_price"] if reviewed else fields.get("rent_price")
         price_review_base_rent = reviewed["price_review_base_rent"] if reviewed else None
         price_review_adjustment = reviewed["price_review_adjustment"] if reviewed else None
+        deposit = rent_price if rent_price not in (None, "") else fields.get("deposit")
         db().execute(
             """
             INSERT INTO houses (
@@ -1685,7 +1723,7 @@ def create_app(test_config=None):
                 fields.get("zip_code") or "",
                 fields.get("neighborhood") or "",
                 rent_price,
-                fields.get("deposit"),
+                deposit,
                 fields.get("beds"),
                 fields.get("baths"),
                 fields.get("sqft"),
@@ -1694,7 +1732,7 @@ def create_app(test_config=None):
                 fields.get("available_date") or "",
                 fields.get("pet_policy") or "",
                 fields.get("parking") or "",
-                fields.get("lease_term") or "",
+                default_lease_term(fields.get("lease_term")),
                 fields.get("description") or "",
                 json.dumps(fields.get("amenities") or []),
                 fields.get("zillow_url") or "",
@@ -1765,7 +1803,8 @@ def create_app(test_config=None):
         LOG.info("lookup start address=%s", address)
         text = gemini_lookup_text(lookup_prompt(address))
         fields, diagnostics = parse_lookup_output(text, address)
-        source_urls = fields.get("photo_urls") or []
+        source_urls = select_single_source_image_urls(fields.get("photo_urls") or [])
+        fields["photo_urls"] = source_urls
         try:
             photos, skipped = attach_downloaded_photos(source_urls)
         except Exception:
@@ -2758,7 +2797,8 @@ def create_app(test_config=None):
                     fields.get("zip_code"),
                     fields.get("state"),
                 )
-                source_urls = fields.get("photo_urls") or []
+                source_urls = select_single_source_image_urls(fields.get("photo_urls") or [])
+                fields["photo_urls"] = source_urls
                 try:
                     photos, skipped = attach_downloaded_photos(source_urls)
                 except Exception:

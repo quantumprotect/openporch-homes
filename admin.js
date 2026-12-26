@@ -131,9 +131,13 @@
   function priceReviewNote(house) {
     if (!house || house.price_review_adjustment == null || Number(house.price_review_adjustment) === 0) return "";
     const adjustment = Number(house.price_review_adjustment);
+    const base = Number(house.price_review_base_rent);
+    if (Number.isFinite(base)) {
+      const reviewed = base + adjustment;
+      return `<div class="price-review-badge">Auto-reviewed: ${moneyLabel(base)} → ${moneyLabel(reviewed)}</div>`;
+    }
     const sign = adjustment > 0 ? "+" : "-";
-    const from = house.price_review_base_rent == null ? "" : ` from ${moneyLabel(house.price_review_base_rent)}`;
-    return `<div class="price-review-badge">Auto-reviewed: ${sign}${moneyLabel(adjustment)}${from}</div>`;
+    return `<div class="price-review-badge">Auto-reviewed: ${sign}${moneyLabel(adjustment)}</div>`;
   }
 
   function duplicateListLabel(matches) {
@@ -653,9 +657,23 @@
     return Math.max(step, Math.round(amount / step) * step);
   }
 
+  function snapFloorAmount(value, step) {
+    const amount = Number(value);
+    if (!Number.isFinite(amount) || amount < 50) return 50;
+    return Math.max(50, Math.round(amount / step) * step);
+  }
+
   function reviewAmounts(step, minimum, maximum) {
     const amounts = [];
     for (let amount = minimum; amount <= maximum; amount += step) amounts.push(amount);
+    return amounts;
+  }
+
+  function floorReviewAmounts(step, minimum, maximum) {
+    if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || minimum < 50 || maximum < minimum) return [];
+    const start = Math.ceil(minimum / step) * step;
+    const amounts = [];
+    for (let amount = start; amount <= maximum; amount += step) amounts.push(amount);
     return amounts;
   }
 
@@ -674,18 +692,37 @@
     const step = Number(selectedRadio(form, "auto_price_review_step", "50")) === 100 ? 100 : 50;
     const minInput = form.elements.auto_price_review_min;
     const maxInput = form.elements.auto_price_review_max;
+    const floorMinInput = form.elements.auto_price_review_floor_min;
+    const floorMaxInput = form.elements.auto_price_review_floor_max;
     minInput.step = String(step);
     maxInput.step = String(step);
     minInput.min = String(step);
     maxInput.min = String(step);
+    if (floorMinInput) {
+      floorMinInput.step = String(step);
+      floorMinInput.min = "50";
+    }
+    if (floorMaxInput) {
+      floorMaxInput.step = String(step);
+      floorMaxInput.min = "50";
+    }
     let minimum = Number(minInput.value);
     let maximum = Number(maxInput.value);
+    let floorMin = Number(floorMinInput && floorMinInput.value);
+    let floorMax = Number(floorMaxInput && floorMaxInput.value);
     if (snap) {
       minimum = snapReviewAmount(minInput.value, step);
       maximum = snapReviewAmount(maxInput.value, step);
       if (maximum < minimum) maximum = minimum;
       minInput.value = String(minimum);
       maxInput.value = String(maximum);
+      if (floorMinInput && floorMaxInput) {
+        floorMin = snapFloorAmount(floorMinInput.value, step);
+        floorMax = snapFloorAmount(floorMaxInput.value, step);
+        if (floorMax < floorMin) floorMax = floorMin;
+        floorMinInput.value = String(floorMin);
+        floorMaxInput.value = String(floorMax);
+      }
     }
     const preview = $("auto-price-review-preview");
     if (!enabled) {
@@ -696,10 +733,15 @@
       preview.textContent = `Enter a minimum and maximum in $${step} steps, with minimum no higher than maximum.`;
       return;
     }
+    const floorAmounts = floorReviewAmounts(step, floorMin, floorMax);
+    if (!Number.isFinite(floorMin) || !Number.isFinite(floorMax) || floorMin < 50 || floorMax < floorMin || !floorAmounts.length) {
+      preview.textContent = `Enter a minimum rent fallback range of at least $50, with at least one clean $${step} amount between the min and max.`;
+      return;
+    }
     const amounts = reviewAmounts(step, minimum, maximum);
     const verb = mode === "add" ? "add" : "subtract";
     const prep = mode === "add" ? "to" : "from";
-    preview.textContent = `When enabled, newly added homes will randomly ${verb} ${formatAmountList(amounts)} ${prep} the official rent before review.`;
+    preview.textContent = `When enabled, newly added homes will randomly ${verb} ${formatAmountList(amounts)} ${prep} the official rent before review. If the reviewed rent falls below ${moneyLabel(floorMin)}, a clean $${step} amount between ${moneyLabel(floorMin)} and ${moneyLabel(floorMax)} is picked instead.`;
   }
 
   function fillAutoPriceReviewForm(settings) {
@@ -716,6 +758,12 @@
     });
     form.elements.auto_price_review_min.value = settings.auto_price_review_min || "50";
     form.elements.auto_price_review_max.value = settings.auto_price_review_max || "200";
+    if (form.elements.auto_price_review_floor_min) {
+      form.elements.auto_price_review_floor_min.value = settings.auto_price_review_floor_min || "1800";
+    }
+    if (form.elements.auto_price_review_floor_max) {
+      form.elements.auto_price_review_floor_max.value = settings.auto_price_review_floor_max || "1950";
+    }
     updateAutoPriceReviewPreview(true);
   }
 
@@ -1082,6 +1130,8 @@
           auto_price_review_step: selectedRadio(form, "auto_price_review_step", "50"),
           auto_price_review_min: form.elements.auto_price_review_min.value,
           auto_price_review_max: form.elements.auto_price_review_max.value,
+          auto_price_review_floor_min: form.elements.auto_price_review_floor_min.value,
+          auto_price_review_floor_max: form.elements.auto_price_review_floor_max.value,
         }),
       });
       $("auto-price-review-status").hidden = false;
@@ -1116,6 +1166,7 @@
     renderDuplicateBanner("manual-duplicate", preview);
     const data = await api("/api/admin/houses", { method: "POST", body: JSON.stringify(payload) });
     event.target.reset();
+    if (event.target.elements.lease_term) event.target.elements.lease_term.value = "1 year";
     renderDuplicateBanner("manual-duplicate", data);
     await refreshStats();
     switchTab(payload.status === "delisted" ? "houses" : "pending");
