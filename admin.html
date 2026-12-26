@@ -52,7 +52,7 @@
 
       <section class="panel" id="panel-add">
         <h2>Add houses</h2>
-        <p class="lead">Look up a California address with Gemini, or create a blank listing. New lookups land in Pending Review.</p>
+        <p class="lead">Look up a California address with Gemini, generate a prompt for any AI, import a `.txt` rental report or JSON, or create a blank listing. New imports land in Pending Review unless you send them to the house list.</p>
         <div class="grid-2">
           <form class="card" id="lookup-form">
             <h3>Single address lookup</h3>
@@ -69,7 +69,7 @@
         </div>
         <div class="card" id="prompt-card">
           <h3>AI house-info prompt</h3>
-          <p class="lead">Generate a prompt for any AI, then paste the JSON back to import one house or many.</p>
+          <p class="lead">Generate the California rental report prompt for any AI, then import the `.txt` report or JSON for one house or many.</p>
           <div class="row">
             <button class="chip" type="button" id="prompt-mode-single" aria-pressed="true">Single house</button>
             <button class="chip" type="button" id="prompt-mode-multi" aria-pressed="false">Multiple houses</button>
@@ -80,9 +80,21 @@
             <button class="btn btn-secondary" type="button" id="prompt-copy">Copy prompt</button>
           </div>
           <label class="field"><span>Prompt</span><textarea id="prompt-output" readonly></textarea></label>
-          <label class="field"><span>Paste AI JSON</span><textarea id="import-json" placeholder='{"title":"..."} or [{"title":"..."}]'></textarea></label>
-          <button class="btn btn-secondary" type="button" id="import-houses">Import pasted houses</button>
+          <div class="row import-tabs">
+            <button class="chip" type="button" id="import-mode-report" aria-pressed="true">.txt Report</button>
+            <button class="chip" type="button" id="import-mode-json" aria-pressed="false">JSON</button>
+          </div>
+          <label class="field"><span id="import-paste-label">Paste AI .txt report</span><textarea id="import-json" placeholder="Paste the California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."></textarea></label>
+          <label class="field"><span>Or upload a .txt report</span><input id="import-file" type="file" accept=".txt,text/plain"></label>
+          <label class="field"><span>Import into</span>
+            <select id="import-destination">
+              <option value="pending">Pending Review</option>
+              <option value="delisted">House List (unlisted)</option>
+            </select>
+          </label>
+          <button class="btn btn-secondary" type="button" id="import-houses">Import houses</button>
           <p class="muted" id="import-status"></p>
+          <ul class="import-notes" id="import-notes" hidden></ul>
         </div>
         <form class="card" id="manual-form">
           <h3>Manual add</h3>

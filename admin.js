@@ -24,8 +24,27 @@
       logout();
       throw new Error("Please sign in again.");
     }
-    if (!res.ok) throw new Error(data.error || "Request failed");
+    if (!res.ok) {
+      const details = [];
+      (data.errors || []).forEach((item) => {
+        details.push(typeof item === "string" ? item : (item.error || JSON.stringify(item)));
+      });
+      ((data.diagnostics && data.diagnostics.errors) || []).forEach((item) => details.push(item));
+      const extra = details.filter(Boolean).slice(0, 6).join(" ");
+      throw new Error([data.error || "Request failed", extra].filter(Boolean).join(" "));
+    }
     return data;
+  }
+
+  function showImportNotes(data) {
+    const notes = $("import-notes");
+    const items = [];
+    (data.warnings || []).forEach((item) => items.push(item));
+    (data.errors || []).forEach((item) => items.push(typeof item === "string" ? item : (item.error || "")));
+    ((data.diagnostics && data.diagnostics.warnings) || []).forEach((item) => items.push(item));
+    const unique = [...new Set(items.filter(Boolean))];
+    notes.hidden = !unique.length;
+    notes.innerHTML = unique.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
   }
 
   function showApp(loggedIn) {
@@ -285,7 +304,7 @@
     $("lookup-status").textContent = "Looking up address…";
     try {
       const data = await api("/api/admin/lookup", { method: "POST", body: JSON.stringify({ address: $("lookup-address").value.trim() }) });
-      $("lookup-status").textContent = "Added to pending review. Photos downloaded: " + data.photos_downloaded + ".";
+      $("lookup-status").textContent = "Added to pending review. Photos downloaded: " + data.photos_downloaded + "." + ((data.warnings || []).length ? " Warnings: " + data.warnings.join(" ") : "");
       await refreshStats();
     } catch (err) {
       $("lookup-status").textContent = err.message;
@@ -298,7 +317,8 @@
     $("batch-status").textContent = "Looking up " + addresses.length + " addresses…";
     try {
       const data = await api("/api/admin/lookup-batch", { method: "POST", body: JSON.stringify({ addresses }) });
-      $("batch-status").textContent = data.succeeded + " succeeded, " + data.failed + " failed.";
+      const failed = (data.results || []).filter((item) => !item.ok).map((item) => item.address + ": " + item.error);
+      $("batch-status").textContent = data.succeeded + " succeeded, " + data.failed + " failed." + (failed.length ? " " + failed.join(" · ") : "");
       await refreshStats();
     } catch (err) {
       $("batch-status").textContent = err.message;
@@ -335,11 +355,41 @@
       $("import-status").textContent = "Select and copy the prompt.";
     }
   });
+  function setImportMode(mode) {
+    const report = mode !== "json";
+    $("import-mode-report").setAttribute("aria-pressed", report ? "true" : "false");
+    $("import-mode-json").setAttribute("aria-pressed", report ? "false" : "true");
+    $("import-paste-label").textContent = report ? "Paste AI .txt report" : "Paste AI JSON";
+    $("import-json").placeholder = report
+      ? "Paste the California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."
+      : '{"title":"..."} or [{"title":"..."}]';
+    $("import-file").disabled = !report;
+  }
+  $("import-mode-report").addEventListener("click", () => setImportMode("report"));
+  $("import-mode-json").addEventListener("click", () => setImportMode("json"));
+
   $("import-houses").addEventListener("click", async () => {
     $("import-status").textContent = "Importing…";
+    $("import-notes").hidden = true;
+    const destination = $("import-destination").value;
+    const file = $("import-file").files[0];
     try {
-      const data = await api("/api/admin/import", { method: "POST", body: JSON.stringify({ text: $("import-json").value }) });
-      $("import-status").textContent = data.count + " house" + (data.count === 1 ? "" : "s") + " imported to pending review.";
+      let data;
+      if (file && $("import-mode-report").getAttribute("aria-pressed") === "true") {
+        const body = new FormData();
+        body.append("file", file);
+        body.append("status", destination);
+        data = await api("/api/admin/import", { method: "POST", body });
+      } else {
+        data = await api("/api/admin/import", {
+          method: "POST",
+          body: JSON.stringify({ text: $("import-json").value, status: destination }),
+        });
+      }
+      const where = data.status === "delisted" ? "the house list" : "pending review";
+      $("import-status").textContent = data.count + " house" + (data.count === 1 ? "" : "s") + " imported to " + where + ".";
+      showImportNotes(data);
+      $("import-file").value = "";
       await refreshStats();
     } catch (err) {
       $("import-status").textContent = err.message;

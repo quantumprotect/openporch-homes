@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -30,7 +31,19 @@ from urllib.request import Request, urlopen
 from flask import Flask, g, jsonify, request, send_from_directory
 from flask_cors import CORS
 
+from rental_report import (
+    ReportParseError,
+    house_info_prompt as build_house_info_prompt,
+    looks_like_rental_report,
+    parse_json_houses,
+    parse_rental_report,
+)
+
 BASE_DIR = Path(__file__).resolve().parent
+LOG = logging.getLogger("openporch")
+MAX_REPORT_BYTES = 2 * 1024 * 1024
+GEMINI_TIMEOUT_SECONDS = 120
+GEMINI_MAX_OUTPUT_TOKENS = 16384
 
 HOUSE_STATUSES = ("pending", "delisted", "public")
 APPLICATION_STATUSES = ("new", "reviewing", "approved", "declined")
@@ -335,6 +348,43 @@ def sniff_image(data):
     return None, None
 
 
+def configure_logging():
+    if LOG.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    LOG.addHandler(handler)
+    LOG.setLevel((os.environ.get("LOG_LEVEL") or "INFO").upper())
+    LOG.propagate = False
+    report_log = logging.getLogger("openporch.rental_report")
+    if not report_log.handlers:
+        report_log.addHandler(handler)
+        report_log.setLevel(LOG.level)
+        report_log.propagate = False
+
+
+def redact_secrets(text):
+    cleaned = str(text or "")
+    cleaned = re.sub(r"(?i)(api[_-]?key|x-goog-api-key|authorization|bearer)\s*[:=]\s*\S+", r"\1=REDACTED", cleaned)
+    cleaned = re.sub(r"AIza[0-9A-Za-z\-_]{8,}", "REDACTED", cleaned)
+    return cleaned
+
+
+def summarize_upstream_error(body):
+    text = redact_secrets(body)
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            error = parsed.get("error")
+            if isinstance(error, dict) and error.get("message"):
+                return redact_secrets(error.get("message"))[:500]
+            if isinstance(error, str) and error.strip():
+                return redact_secrets(error)[:500]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        pass
+    return text[:500] or "Upstream AI provider request failed."
+
+
 def parse_json_payload(text):
     if text is None:
         raise ValueError("Empty model response")
@@ -345,13 +395,15 @@ def parse_json_payload(text):
         return json.loads(raw)
     except json.JSONDecodeError:
         pass
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.DOTALL | re.IGNORECASE)
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", raw, re.DOTALL | re.IGNORECASE)
     if fenced:
         return json.loads(fenced.group(1))
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start >= 0 and end > start:
-        return json.loads(raw[start : end + 1])
+    start_obj, end_obj = raw.find("{"), raw.rfind("}")
+    start_arr, end_arr = raw.find("["), raw.rfind("]")
+    if start_arr >= 0 and end_arr > start_arr and (start_obj < 0 or start_arr < start_obj):
+        return json.loads(raw[start_arr : end_arr + 1])
+    if start_obj >= 0 and end_obj > start_obj:
+        return json.loads(raw[start_obj : end_obj + 1])
     raise ValueError("Could not parse JSON from model response")
 
 
@@ -512,6 +564,7 @@ def _is_new(created_at):
 
 def create_app(test_config=None):
     load_dotenv(BASE_DIR / ".env")
+    configure_logging()
     app = Flask(__name__)
     data_dir = env_path("DATA_DIR", BASE_DIR / "data")
     upload_dir = env_path("UPLOAD_DIR", BASE_DIR / "uploads")
@@ -526,8 +579,11 @@ def create_app(test_config=None):
         GEMINI_FALLBACK_MODEL=os.environ.get("GEMINI_FALLBACK_MODEL") or "gemini-3.1-flash-lite",
         GEMINI_DAILY_CAP=int(os.environ.get("GEMINI_DAILY_CAP") or "200"),
         GEMINI_PACE_SECONDS=float(os.environ.get("GEMINI_PACE_SECONDS") or "0.4"),
+        GEMINI_TIMEOUT_SECONDS=int(os.environ.get("GEMINI_TIMEOUT_SECONDS") or str(GEMINI_TIMEOUT_SECONDS)),
+        GEMINI_MAX_OUTPUT_TOKENS=int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS") or str(GEMINI_MAX_OUTPUT_TOKENS)),
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS") or "*",
         TESTING=False,
+        MAX_CONTENT_LENGTH=MAX_REPORT_BYTES + (MAX_IMAGE_BYTES * 4),
     )
     if test_config:
         app.config.update(test_config)
@@ -700,8 +756,22 @@ def create_app(test_config=None):
 
     init_db()
 
-    def json_error(message, status=400):
-        return jsonify({"ok": False, "error": message}), status
+    @app.errorhandler(413)
+    def too_large(_exc):
+        LOG.warning("request too large path=%s", request.path)
+        return json_error("The uploaded file is too large. Use a .txt report under 2 MB.", 413)
+
+    @app.errorhandler(500)
+    def server_error(exc):
+        LOG.exception("unhandled server error path=%s error=%s", request.path, exc)
+        return json_error("The server hit an unexpected error. Check logs for details.", 500)
+
+    def json_error(message, status=400, **extra):
+        payload = {"ok": False, "error": message}
+        for key, value in extra.items():
+            if value is not None:
+                payload[key] = value
+        return jsonify(payload), status
 
     def require_admin(fn):
         @wraps(fn)
@@ -1070,12 +1140,42 @@ def create_app(test_config=None):
         app._last_gemini_at = time.time()
 
     def extract_gemini_text(payload):
+        feedback = payload.get("promptFeedback") or payload.get("prompt_feedback") or {}
+        block_reason = feedback.get("blockReason") or feedback.get("block_reason")
+        if block_reason:
+            raise ValueError(f"Gemini blocked the lookup ({block_reason}).")
         candidates = payload.get("candidates") or []
         if not candidates:
             raise ValueError(payload.get("error", {}).get("message") or "Gemini returned no candidates")
-        parts = (((candidates[0] or {}).get("content") or {}).get("parts")) or []
-        texts = [part.get("text", "") for part in parts if part.get("text")]
-        return "\n".join(texts).strip()
+        candidate = candidates[0] or {}
+        finish = candidate.get("finishReason") or candidate.get("finish_reason") or ""
+        parts = ((candidate.get("content") or {}).get("parts")) or []
+        texts = []
+        thought_parts = 0
+        for part in parts:
+            if part.get("thought"):
+                thought_parts += 1
+                continue
+            if part.get("text"):
+                texts.append(part.get("text"))
+        text = "\n".join(texts).strip()
+        LOG.info(
+            "gemini candidate finish=%s parts=%s thought_parts=%s text_chars=%s",
+            finish or "unknown",
+            len(parts),
+            thought_parts,
+            len(text),
+        )
+        if not text:
+            if str(finish).upper() == "MAX_TOKENS":
+                raise ValueError(
+                    "Gemini truncated the house-info response (MAX_TOKENS). "
+                    "Increase GEMINI_MAX_OUTPUT_TOKENS and retry."
+                )
+            raise ValueError(f"Gemini returned an empty response (finishReason={finish or 'unknown'}).")
+        if str(finish).upper() == "MAX_TOKENS":
+            LOG.warning("gemini response finished with MAX_TOKENS; attempting to parse truncated text")
+        return text
 
     def gemini_request(model, prompt, use_search):
         api_key = app.config["GEMINI_API_KEY"] or os.environ.get("GEMINI_API_KEY") or ""
@@ -1085,9 +1185,11 @@ def create_app(test_config=None):
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent"
         )
+        timeout = int(app.config.get("GEMINI_TIMEOUT_SECONDS") or GEMINI_TIMEOUT_SECONDS)
+        max_tokens = int(app.config.get("GEMINI_MAX_OUTPUT_TOKENS") or GEMINI_MAX_OUTPUT_TOKENS)
         body = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
         }
         if use_search:
             body["tools"] = [{"google_search": {}}]
@@ -1101,85 +1203,89 @@ def create_app(test_config=None):
                 "x-goog-api-key": api_key,
             },
         )
+        LOG.info("gemini request model=%s search=%s timeout=%s max_tokens=%s", model, use_search, timeout, max_tokens)
         try:
-            with urlopen(req, timeout=60) as resp:
+            with urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
+                status = getattr(resp, "status", 200)
+                LOG.info("gemini response model=%s status=%s bytes=%s", model, status, len(raw))
                 return json.loads(raw), None
         except HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
+            LOG.warning(
+                "gemini HTTP error model=%s status=%s body=%s",
+                model,
+                exc.code,
+                summarize_upstream_error(err_body),
+            )
             return None, {"status": exc.code, "body": err_body}
-        except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            LOG.warning("gemini transport error model=%s error=%s", model, redact_secrets(exc))
             return None, {"status": 0, "body": str(exc)}
 
-    def gemini_lookup_json(prompt):
+    def gemini_lookup_text(prompt):
         if gemini_calls_today() >= int(app.config["GEMINI_DAILY_CAP"]):
             raise RuntimeError("Daily Gemini lookup cap reached. Try again tomorrow.")
         primary = app.config["GEMINI_MODEL"]
         fallback = app.config["GEMINI_FALLBACK_MODEL"]
         models = [primary, fallback, primary, fallback]
         last_error = "Gemini lookup failed."
+        last_status = None
         for attempt in range(4):
             pace()
             model = models[attempt]
             bump_gemini_usage()
             payload, error = gemini_request(model, prompt, use_search=True)
             if error and error.get("status") == 400:
+                LOG.info("gemini search grounding rejected for model=%s; retrying without tools", model)
                 payload, error = gemini_request(model, prompt, use_search=False)
             if payload:
                 try:
-                    text = extract_gemini_text(payload)
-                    return parse_json_payload(text)
+                    return extract_gemini_text(payload)
                 except (ValueError, json.JSONDecodeError, KeyError) as exc:
                     last_error = str(exc)
+                    LOG.warning("gemini parse/extract failed model=%s attempt=%s error=%s", model, attempt + 1, last_error)
             else:
-                last_error = (error or {}).get("body") or last_error
+                last_status = (error or {}).get("status")
+                last_error = summarize_upstream_error((error or {}).get("body") or last_error)
+                LOG.warning(
+                    "gemini lookup attempt failed model=%s attempt=%s status=%s error=%s",
+                    model,
+                    attempt + 1,
+                    last_status,
+                    last_error,
+                )
             if attempt < 3 and not app.config.get("TESTING"):
                 time.sleep(GEMINI_BACKOFF[attempt])
+        if last_status in {401, 403}:
+            raise RuntimeError(
+                "Gemini rejected the API key. Check GEMINI_API_KEY on the server and retry."
+            )
         raise RuntimeError(last_error)
 
     def lookup_prompt(address):
         return house_info_prompt([address])
 
     def house_info_prompt(addresses):
-        cleaned = [as_text(item) for item in addresses if as_text(item)]
-        if len(cleaned) <= 1:
-            address = cleaned[0] if cleaned else ""
-            return f"""
-Look up this California residential rental address on Zillow and other public real estate listings using Google Search:
-{address}
+        return build_house_info_prompt(addresses)
 
-Return ONLY a JSON object with these keys:
-title, address, city, state, zip_code, neighborhood, rent_price, deposit, beds, baths, sqft,
-property_type, year_built, available_date, pet_policy, parking, lease_term, description,
-amenities, zillow_url, virtual_tour_url, photo_urls, ai_notes.
-
-Rules:
-- state should be "CA" unless the listing clearly says otherwise.
-- rent_price and deposit are monthly USD numbers with no currency symbols.
-- amenities is an array of short strings.
-- photo_urls is an array of direct http(s) image URLs when available.
-- Use null or empty string when a field is unknown.
-- Do not invent a listing that you cannot find; still return the address fields you can confirm and explain gaps in ai_notes.
-""".strip()
-        listed = "\n".join(f"- {item}" for item in cleaned)
-        return f"""
-Look up these California residential rental addresses on Zillow and other public real estate listings using Google Search:
-{listed}
-
-Return ONLY a JSON array. Each item must be an object with these keys:
-title, address, city, state, zip_code, neighborhood, rent_price, deposit, beds, baths, sqft,
-property_type, year_built, available_date, pet_policy, parking, lease_term, description,
-amenities, zillow_url, virtual_tour_url, photo_urls, ai_notes.
-
-Rules:
-- Return one object per address, in the same order.
-- state should be "CA" unless the listing clearly says otherwise.
-- rent_price and deposit are monthly USD numbers with no currency symbols.
-- amenities is an array of short strings.
-- photo_urls is an array of direct http(s) image URLs when available.
-- Use null or empty string when a field is unknown.
-- Do not invent a listing that you cannot find; still return the address fields you can confirm and explain gaps in ai_notes.
-""".strip()
+    def parse_lookup_output(text, address):
+        if looks_like_rental_report(text):
+            parsed = parse_rental_report(text, fallback_addresses=[address])
+            house = parsed["houses"][0]
+            LOG.info(
+                "lookup parsed rental report address=%s warnings=%s",
+                house.get("address"),
+                len(parsed["diagnostics"].get("warnings") or []),
+            )
+            return house, parsed["diagnostics"]
+        raw = parse_json_payload(text)
+        if isinstance(raw, list):
+            raw = next((item for item in raw if isinstance(item, dict)), {})
+        if not isinstance(raw, dict):
+            raise ValueError("Gemini returned data that was neither a California rental report nor house JSON.")
+        LOG.info("lookup parsed legacy JSON house info for address=%s", address)
+        return normalize_lookup(raw, address), {"warnings": [], "errors": [], "format": "json"}
 
     def normalize_lookup(data, fallback_address):
         amenities = as_amenities(data.get("amenities"))
@@ -1292,17 +1398,26 @@ Rules:
         address = as_text(address)
         if not address:
             raise ValueError("Address is required.")
-        raw = gemini_lookup_json(lookup_prompt(address))
-        fields = normalize_lookup(raw if isinstance(raw, dict) else {}, address)
+        LOG.info("lookup start address=%s", address)
+        text = gemini_lookup_text(lookup_prompt(address))
+        fields, diagnostics = parse_lookup_output(text, address)
         photos, skipped = attach_downloaded_photos(fields.get("photo_urls") or [])
         fields["photos"] = photos
         row = insert_house(fields, status="pending")
         house = public_house(row, include_private=True)
+        LOG.info(
+            "lookup created house_id=%s address=%s photos=%s skipped=%s",
+            house["id"],
+            house.get("address"),
+            len(photos),
+            len(skipped),
+        )
         return {
             "ok": True,
             "house": house,
             "photos_downloaded": len(photos),
             "photos_skipped": skipped,
+            "warnings": diagnostics.get("warnings") or [],
         }
 
     def filter_public_houses(rows):
@@ -1690,12 +1805,22 @@ Rules:
     @require_admin
     def admin_lookup():
         payload = request.get_json(silent=True) or {}
+        address = payload.get("address")
+        LOG.info("admin lookup request address=%s", as_text(address))
         try:
-            result = lookup_and_create(payload.get("address"))
+            result = lookup_and_create(address)
+        except ReportParseError as exc:
+            LOG.warning("admin lookup parse error address=%s error=%s", as_text(address), exc)
+            return json_error(str(exc), 422, diagnostics=exc.diagnostics)
         except ValueError as exc:
+            LOG.warning("admin lookup validation error address=%s error=%s", as_text(address), exc)
             return json_error(str(exc))
         except RuntimeError as exc:
+            LOG.warning("admin lookup provider error address=%s error=%s", as_text(address), exc)
             return json_error(str(exc), 502)
+        except Exception:
+            LOG.exception("admin lookup unexpected error address=%s", as_text(address))
+            return json_error("House lookup failed unexpectedly. Check server logs for details.", 500)
         return jsonify(result), 201
 
     @app.post("/api/admin/lookup-batch")
@@ -1707,6 +1832,7 @@ Rules:
             addresses = [line.strip() for line in addresses.splitlines() if line.strip()]
         if not isinstance(addresses, list) or not addresses:
             return json_error("Provide a list of addresses.")
+        LOG.info("admin lookup-batch request count=%s", len(addresses))
         results = []
         for address in addresses:
             try:
@@ -1718,10 +1844,21 @@ Rules:
                         "house": item["house"],
                         "photos_downloaded": item["photos_downloaded"],
                         "photos_skipped": item["photos_skipped"],
+                        "warnings": item.get("warnings") or [],
                     }
                 )
-            except (ValueError, RuntimeError) as exc:
+            except (ValueError, RuntimeError, ReportParseError) as exc:
+                LOG.warning("batch lookup failed address=%s error=%s", as_text(address), exc)
                 results.append({"address": as_text(address), "ok": False, "error": str(exc)})
+            except Exception:
+                LOG.exception("batch lookup unexpected error address=%s", as_text(address))
+                results.append(
+                    {
+                        "address": as_text(address),
+                        "ok": False,
+                        "error": "House lookup failed unexpectedly. Check server logs for details.",
+                    }
+                )
         succeeded = sum(1 for item in results if item["ok"])
         return jsonify(
             {
@@ -1908,80 +2045,145 @@ Rules:
         addresses = [as_text(item) for item in addresses if as_text(item)]
         if not addresses:
             return json_error("Provide one or more addresses.")
+        prompt = house_info_prompt(addresses)
+        LOG.info("generated house-info prompt addresses=%s chars=%s", len(addresses), len(prompt))
         return jsonify(
             {
                 "ok": True,
                 "mode": "multiple" if len(addresses) > 1 else "single",
                 "addresses": addresses,
-                "prompt": house_info_prompt(addresses),
+                "prompt": prompt,
             }
         )
 
-    def parse_import_json(text):
-        raw = str(text or "").strip()
-        if not raw:
-            raise ValueError("Paste JSON for one house or a list of houses.")
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            fenced = re.search(r"```(?:json)?\s*(\[.*\]|\{.*\})\s*```", raw, re.DOTALL | re.IGNORECASE)
-            if fenced:
-                return json.loads(fenced.group(1))
-            start_obj, end_obj = raw.find("{"), raw.rfind("}")
-            start_arr, end_arr = raw.find("["), raw.rfind("]")
-            if start_arr >= 0 and end_arr > start_arr and (start_obj < 0 or start_arr < start_obj):
-                return json.loads(raw[start_arr : end_arr + 1])
-            if start_obj >= 0 and end_obj > start_obj:
-                return json.loads(raw[start_obj : end_obj + 1])
-            raise ValueError("Could not parse pasted JSON.")
+    def import_status_from(value):
+        status = as_text(value).lower() or "pending"
+        if status in {"list", "house_list", "houses", "delisted", "unlisted"}:
+            return "delisted"
+        if status == "pending":
+            return "pending"
+        raise ValueError("Import destination must be pending review or the house list.")
 
-    def parse_import_payload(payload):
+    def read_import_request():
+        status = "pending"
+        text = ""
+        payload = None
+        uploaded_name = ""
+        if request.files:
+            storage = request.files.get("file") or request.files.get("report") or request.files.get("txt")
+            if storage:
+                uploaded_name = storage.filename or "upload.txt"
+                data = storage.read(MAX_REPORT_BYTES + 1)
+                if len(data) > MAX_REPORT_BYTES:
+                    raise ValueError("The uploaded report is too large. Use a .txt file under 2 MB.")
+                text = data.decode("utf-8-sig", errors="replace")
+                status = request.form.get("status") or request.form.get("destination") or status
+                LOG.info("import upload filename=%s bytes=%s", uploaded_name, len(data))
+        if not text:
+            payload = request.get_json(silent=True)
+            if payload is None:
+                raw = request.get_data(as_text=True)
+                payload = raw if raw else {}
+            if isinstance(payload, dict):
+                status = payload.get("status") or payload.get("destination") or status
+                text = payload.get("text") or payload.get("report") or payload.get("json") or ""
+        return payload, text, import_status_from(status), uploaded_name
+
+    def houses_from_import(payload, text):
+        diagnostics = {"warnings": [], "errors": [], "properties": []}
+        source = text if isinstance(text, str) and text.strip() else ""
+        if source and looks_like_rental_report(source):
+            parsed = parse_rental_report(source)
+            return parsed["houses"], parsed["diagnostics"], "report"
+        if source:
+            items = parse_json_houses(source)
+            return items, diagnostics, "json"
         if isinstance(payload, list):
-            return payload
+            return payload, diagnostics, "json"
         if isinstance(payload, dict):
-            if isinstance(payload.get("houses"), list):
-                return payload.get("houses")
-            text = payload.get("json") or payload.get("text") or ""
-            if text:
-                parsed = parse_import_json(text) if isinstance(text, str) else text
-                return parse_import_payload(parsed)
+            if isinstance(payload.get("houses"), list) and not (
+                payload.get("address") or payload.get("title") or payload.get("text")
+            ):
+                return payload.get("houses"), diagnostics, "json"
+            nested = payload.get("json") or payload.get("text") or payload.get("report") or ""
+            if nested:
+                return houses_from_import(None, nested if isinstance(nested, str) else json.dumps(nested))
             if payload.get("address") or payload.get("title"):
-                return [payload]
-        if isinstance(payload, str):
-            return parse_import_payload(parse_import_json(payload))
-        raise ValueError("Paste a house object, a list of houses, or JSON text.")
+                return [payload], diagnostics, "json"
+        if isinstance(payload, str) and payload.strip():
+            return houses_from_import(None, payload)
+        raise ValueError("Paste a California rental .txt report, a house JSON object, or a JSON list of houses.")
 
     @app.post("/api/admin/import")
     @require_admin
     def admin_import_houses():
-        payload = request.get_json(silent=True)
-        if payload is None:
-            payload = request.get_data(as_text=True)
+        uploaded_name = ""
         try:
-            items = parse_import_payload(payload)
+            payload, text, status, uploaded_name = read_import_request()
+            items, diagnostics, source_format = houses_from_import(payload, text)
+        except ReportParseError as exc:
+            LOG.warning("import parse error filename=%s error=%s", uploaded_name, exc)
+            return json_error(str(exc), 422, diagnostics=exc.diagnostics)
         except (ValueError, json.JSONDecodeError) as exc:
-            return json_error(str(exc))
+            LOG.warning("import validation error: %s", exc)
+            return json_error(str(exc), 400)
+        except Exception:
+            LOG.exception("import unexpected read/parse error")
+            return json_error("Could not read the import payload. Check server logs for details.", 500)
         if not items:
-            return json_error("No houses found in the pasted data.")
+            return json_error("No houses found in the pasted data.", diagnostics=diagnostics)
+        LOG.info(
+            "import start format=%s count=%s status=%s filename=%s",
+            source_format,
+            len(items),
+            status,
+            uploaded_name,
+        )
         created = []
-        errors = []
+        errors = list(diagnostics.get("errors") or [])
+        warnings = list(diagnostics.get("warnings") or [])
         for index, item in enumerate(items):
             if not isinstance(item, dict):
-                errors.append({"index": index, "error": "Each house must be a JSON object."})
+                errors.append({"index": index, "error": "Each house must be a JSON object or parsed report property."})
                 continue
             fallback = as_text(item.get("address") or item.get("title")) or f"Imported house {index + 1}"
-            fields = normalize_lookup(item, fallback)
-            photos, skipped = attach_downloaded_photos(fields.get("photo_urls") or [])
-            fields["photos"] = photos
-            row = insert_house(fields, status="pending")
-            created.append(
-                {
-                    "house": public_house(row, include_private=True),
-                    "photos_downloaded": len(photos),
-                    "photos_skipped": skipped,
-                }
+            try:
+                fields = item if source_format == "report" else normalize_lookup(item, fallback)
+                photos, skipped = attach_downloaded_photos(fields.get("photo_urls") or [])
+                fields["photos"] = photos
+                row = insert_house(fields, status=status)
+                created.append(
+                    {
+                        "house": public_house(row, include_private=True),
+                        "photos_downloaded": len(photos),
+                        "photos_skipped": skipped,
+                        "warnings": item.get("warnings") or [],
+                    }
+                )
+            except Exception as exc:
+                LOG.exception("import failed for item index=%s address=%s", index, fallback)
+                errors.append({"index": index, "address": fallback, "error": str(exc)})
+        if not created:
+            return json_error(
+                "No houses could be imported.",
+                422,
+                errors=errors,
+                warnings=warnings,
+                diagnostics=diagnostics,
             )
-        return jsonify({"ok": True, "created": created, "errors": errors, "count": len(created)}), 201
+        LOG.info("import complete created=%s errors=%s warnings=%s", len(created), len(errors), len(warnings))
+        return jsonify(
+            {
+                "ok": True,
+                "created": created,
+                "errors": errors,
+                "warnings": warnings,
+                "diagnostics": diagnostics,
+                "count": len(created),
+                "status": status,
+                "format": source_format,
+            }
+        ), 201
 
     @app.post("/api/admin/houses/<house_id>/approve")
     @require_admin

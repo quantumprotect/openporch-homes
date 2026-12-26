@@ -163,6 +163,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .toggle-list label, .choice { display: flex; gap: 8px; align-items: flex-start; }
 .choice { margin-bottom: 8px; }
 .panel h3 { margin: 0 0 8px; }
+.chip {
+  min-height: 36px;
+  border: 1px solid var(--border);
+  background: #fff;
+  border-radius: 999px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+.chip[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); font-weight: 700; }
+.import-tabs { margin: 8px 0 12px; }
+#import-output, #prompt-output, #import-json { min-height: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.86rem; }
+.import-notes { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
+.import-notes li { margin: 4px 0; }
 
 .house-list, .app-list, .thread-list { display: grid; gap: 10px; }
 .item {
