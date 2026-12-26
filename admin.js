@@ -4,6 +4,41 @@
   const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false };
 
   const $ = (id) => document.getElementById(id);
+  let lockedScrollY = 0;
+
+  function adminModals() {
+    return [$("share-modal"), $("app-detail-modal")].filter(Boolean);
+  }
+
+  function anyAdminModalOpen() {
+    return adminModals().some((node) => !node.hidden);
+  }
+
+  function lockAdminScroll() {
+    if (document.body.classList.contains("scroll-locked")) return;
+    lockedScrollY = window.scrollY || window.pageYOffset || 0;
+    document.body.classList.add("scroll-locked");
+    document.body.style.top = `-${lockedScrollY}px`;
+  }
+
+  function unlockAdminScroll() {
+    if (anyAdminModalOpen()) return;
+    document.body.classList.remove("scroll-locked");
+    document.body.style.top = "";
+    window.scrollTo(0, lockedScrollY);
+  }
+
+  function openAdminModal(node) {
+    if (!node) return;
+    node.hidden = false;
+    lockAdminScroll();
+  }
+
+  function closeAdminModal(node) {
+    if (!node) return;
+    node.hidden = true;
+    unlockAdminScroll();
+  }
   const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
   const PET_POLICY_OPTIONS = [
     "Pets Allowed",
@@ -530,7 +565,7 @@
       <div class="row" style="margin-top:12px">
         <button class="btn btn-primary" type="button" data-pdf-app="${item.id}">Download PDF</button>
       </div>`;
-    $("app-detail-modal").hidden = false;
+    openAdminModal($("app-detail-modal"));
     const filesWrap = $("app-detail-files");
     for (const file of item.attachments || []) {
       const card = document.createElement("div");
@@ -1653,10 +1688,10 @@
     `;
     $("share-link").value = shareUrlFor(houseId);
     $("share-status").hidden = true;
-    $("share-modal").hidden = false;
+    openAdminModal($("share-modal"));
   }
 
-  $("share-close").addEventListener("click", () => { $("share-modal").hidden = true; });
+  $("share-close").addEventListener("click", () => { closeAdminModal($("share-modal")); });
   $("share-copy").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("share-link").value);
@@ -1704,9 +1739,9 @@
       alert(err.message);
     }
   });
-  $("app-detail-close").addEventListener("click", () => { $("app-detail-modal").hidden = true; });
+  $("app-detail-close").addEventListener("click", () => { closeAdminModal($("app-detail-modal")); });
   $("app-detail-modal").addEventListener("click", (event) => {
-    if (event.target.id === "app-detail-modal") $("app-detail-modal").hidden = true;
+    if (event.target.id === "app-detail-modal") closeAdminModal($("app-detail-modal"));
   });
 
   $("builder-save").addEventListener("click", async () => {
