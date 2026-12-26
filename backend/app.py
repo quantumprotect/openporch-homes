@@ -41,6 +41,7 @@ from rental_report import (
     parse_json_houses,
     parse_rent_comparisons,
     parse_rental_report,
+    lowest_official_rent,
     rent_comparisons_from_fields,
 )
 
@@ -1511,6 +1512,8 @@ def create_app(test_config=None):
         state = as_text(data.get("state")) or "CA"
         if len(state) > 2:
             state = "CA" if "california" in state.lower() else state[:2].upper()
+        comparisons = rent_comparisons_from_fields(data)
+        reported_rent = as_number(data.get("rent_price") or data.get("rent") or data.get("MONTHLY_RENT_USD"))
         return {
             "title": as_text(data.get("title")) or as_text(data.get("address")) or fallback_address,
             "address": as_text(data.get("address")) or fallback_address,
@@ -1518,7 +1521,7 @@ def create_app(test_config=None):
             "state": state or "CA",
             "zip_code": as_text(data.get("zip_code") or data.get("zip")),
             "neighborhood": as_text(data.get("neighborhood")),
-            "rent_price": as_number(data.get("rent_price") or data.get("rent")),
+            "rent_price": lowest_official_rent(reported_rent, comparisons),
             "deposit": as_number(data.get("deposit")),
             "beds": as_number(data.get("beds")),
             "baths": as_number(data.get("baths")),
@@ -1539,7 +1542,7 @@ def create_app(test_config=None):
             ),
             "photo_urls": photo_urls,
             "ai_notes": as_text(data.get("ai_notes")),
-            "rent_comparisons": rent_comparisons_from_fields(data),
+            "rent_comparisons": comparisons,
         }
 
     def insert_house(fields, status="pending"):

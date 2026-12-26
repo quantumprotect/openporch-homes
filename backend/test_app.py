@@ -777,6 +777,7 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("[SECTION_11_SUMMARY_AND_RENTER_NOTES]", prompt)
         self.assertIn("OTHER_SITE_RENT_PRICES", prompt)
         self.assertIn("Zillow", prompt)
+        self.assertIn("lowest verified monthly rent", prompt.lower())
         self.assertNotIn("JSON array", prompt)
         address_block = prompt.rsplit("[ADDRESSES_START]", 1)[-1]
         self.assertIn("1. 10 First St, Oakland, CA", address_block)
@@ -1820,6 +1821,121 @@ class PacificCrestTests(unittest.TestCase):
             competitor_import.get_json()["created"][0]["house"]["rent_comparisons"],
             [{"source": "Realtor.com", "price": 3600}],
         )
+
+    def test_official_rent_uses_lowest_source_price(self):
+        token = self.login()
+        higher_monthly = self._report([
+            self._report_property(
+                1,
+                "610 Low Rent Ave, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$3,600",
+                extras={
+                    "OTHER_SITE_RENT_PRICES": "Zillow: $3,450/mo | Apartments.com: $3,400/mo | Redfin: $3,500/mo"
+                },
+            )
+        ])
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": higher_monthly, "status": "delisted"},
+        )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(house["rent_price"], 3400)
+        self.assertEqual([item["price"] for item in house["rent_comparisons"]], [3450, 3400, 3500])
+        house_id = house["id"]
+
+        override = self.client.put(
+            f"/api/admin/houses/{house_id}",
+            headers=self.auth(token),
+            json={"rent_price": 3550},
+        )
+        self.assertEqual(override.status_code, 200, override.get_json())
+        self.assertEqual(override.get_json()["house"]["rent_price"], 3550)
+        self.assertEqual(len(override.get_json()["house"]["rent_comparisons"]), 3)
+
+        missing_monthly = self._report([
+            self._report_property(
+                1,
+                "620 Source Only St, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="N/A",
+                extras={
+                    "ESTIMATED_RENT_USD": "$3,900",
+                    "OTHER_SITE_RENT_PRICES": "Redfin: $3,200/mo | Zillow: $3,350/mo",
+                },
+            )
+        ])
+        missing_import = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": missing_monthly},
+        )
+        self.assertEqual(missing_import.status_code, 201, missing_import.get_json())
+        missing_house = missing_import.get_json()["created"][0]["house"]
+        self.assertEqual(missing_house["rent_price"], 3200)
+        self.assertEqual([item["source"] for item in missing_house["rent_comparisons"]], ["Redfin", "Zillow"])
+
+        json_import = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={
+                "title": "JSON lowest rent",
+                "address": "630 Market St",
+                "city": "Oakland",
+                "rent_price": 3600,
+                "rent_comparisons": [
+                    {"source": "Zillow", "price": 3495},
+                    {"source": "HotPads", "price": 3375},
+                ],
+            },
+        )
+        self.assertEqual(json_import.status_code, 201, json_import.get_json())
+        json_house = json_import.get_json()["created"][0]["house"]
+        self.assertEqual(json_house["rent_price"], 3375)
+        self.assertEqual(len(json_house["rent_comparisons"]), 2)
+
+        report = self._report([
+            self._report_property(
+                1,
+                "640 Lookup Ln, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$3,800",
+                extras={"OTHER_SITE_RENT_PRICES": "Zumper: $3,250/mo | Craigslist: $3,300/mo"},
+            )
+        ])
+
+        def fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "generativelanguage.googleapis.com" in url:
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {"parts": [{"text": report}]},
+                            }
+                        ]
+                    }
+                )
+            if "home.png" in url or "yard.png" in url:
+                return FakeResponse(TINY_PNG, content_type="image/png")
+            raise OSError("blocked")
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            lookup = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "640 Lookup Ln, Sacramento, CA"},
+            )
+        self.assertEqual(lookup.status_code, 201, lookup.get_json())
+        lookup_house = lookup.get_json()["house"]
+        self.assertEqual(lookup_house["rent_price"], 3250)
+        self.assertEqual([item["price"] for item in lookup_house["rent_comparisons"]], [3250, 3300])
 
 
 if __name__ == "__main__":

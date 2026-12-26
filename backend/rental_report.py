@@ -320,6 +320,30 @@ def _dedupe_rent_comparisons(items):
     return ordered
 
 
+def _positive_rent(value):
+    number = _comparison_price(value)
+    if number is None or number <= 0:
+        return None
+    return number
+
+
+def lowest_official_rent(reported_rent, comparisons):
+    candidates = []
+    reported = _positive_rent(reported_rent)
+    if reported is not None:
+        candidates.append(reported)
+    for item in comparisons or []:
+        price = _positive_rent(item.get("price") if isinstance(item, dict) else item)
+        if price is not None:
+            candidates.append(price)
+    if not candidates:
+        return reported_rent if reported_rent not in (None, "") else None
+    lowest = min(candidates)
+    if isinstance(lowest, float) and lowest.is_integer():
+        return int(lowest)
+    return lowest
+
+
 def rent_comparisons_from_fields(fields):
     if not isinstance(fields, dict):
         return parse_rent_comparisons(fields)
@@ -485,11 +509,25 @@ def map_report_fields(fields, fallback_address="", property_index=1):
             f"Property {property_index} is missing INPUT_ADDRESS and NORMALIZED_ADDRESS.",
             {"property_index": property_index, "warnings": warnings},
         )
+    comparisons = rent_comparisons_from_fields(fields)
     rent = parse_money(fields.get("MONTHLY_RENT_USD"))
-    if rent is None:
+    if rent is None and not comparisons:
         rent = parse_money(fields.get("ESTIMATED_RENT_USD"))
         if rent is not None:
             warnings.append(f"Property {property_index} used ESTIMATED_RENT_USD because MONTHLY_RENT_USD was empty.")
+    lowest = lowest_official_rent(rent, comparisons)
+    if lowest is not None and lowest != rent:
+        if rent is None:
+            warnings.append(
+                f"Property {property_index} used the lowest source rent {lowest} because MONTHLY_RENT_USD was empty."
+            )
+        else:
+            warnings.append(
+                f"Property {property_index} set official rent to the lowest source amount {lowest} instead of {rent}."
+            )
+        rent = lowest
+    elif lowest is not None:
+        rent = lowest
     photo_urls = []
     primary = extract_urls(fields.get("PRIMARY_IMAGE_URL"))
     photo_urls.extend(primary)
@@ -529,7 +567,7 @@ def map_report_fields(fields, fallback_address="", property_index=1):
         "virtual_tour_enabled": 1 if virtual_tour else 0,
         "photo_urls": photo_urls,
         "ai_notes": format_ai_notes(fields, warnings),
-        "rent_comparisons": rent_comparisons_from_fields(fields),
+        "rent_comparisons": comparisons,
         "report_fields": {key: clean_value(fields.get(key)) for key in REPORT_KEYS},
         "warnings": warnings,
         "property_index": property_index,
