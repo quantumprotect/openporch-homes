@@ -5,6 +5,39 @@
 
   const $ = (id) => document.getElementById(id);
   const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
+  const PET_POLICY_OPTIONS = [
+    "Pets Allowed",
+    "Cats & Dogs Allowed",
+    "Small Dogs Allowed",
+    "Cats Only",
+    "Dogs Only",
+    "No Pets Allowed",
+    "Case-by-Case / Negotiable",
+    "Pets Allowed (Deposit Required)",
+  ];
+  const PET_POLICY_ALIASES = {
+    "pets allowed": "Pets Allowed",
+    "pets allowed.": "Pets Allowed",
+    "yes": "Pets Allowed",
+    "allowed": "Pets Allowed",
+    "pets welcome": "Pets Allowed",
+    "cats & dogs allowed": "Cats & Dogs Allowed",
+    "cats and dogs allowed": "Cats & Dogs Allowed",
+    "small dogs allowed": "Small Dogs Allowed",
+    "cats only": "Cats Only",
+    "cats allowed": "Cats Only",
+    "dogs only": "Dogs Only",
+    "dogs allowed": "Dogs Only",
+    "dogs welcome": "Dogs Only",
+    "no pets": "No Pets Allowed",
+    "no pets allowed": "No Pets Allowed",
+    "none": "No Pets Allowed",
+    "no": "No Pets Allowed",
+    "case-by-case / negotiable": "Case-by-Case / Negotiable",
+    "case-by-case": "Case-by-Case / Negotiable",
+    "negotiable": "Case-by-Case / Negotiable",
+    "pets allowed (deposit required)": "Pets Allowed (Deposit Required)",
+  };
 
   function escapeHtml(value) {
     return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -95,6 +128,107 @@
   function fieldValue(house, field) {
     if (field === "amenities") return (house.amenities || []).join(", ");
     return house[field] == null ? "" : house[field];
+  }
+
+  function padDatePart(value) {
+    return String(value).padStart(2, "0");
+  }
+
+  function isoFromDate(date) {
+    if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+    return date.getFullYear() + "-" + padDatePart(date.getMonth() + 1) + "-" + padDatePart(date.getDate());
+  }
+
+  function parseAvailableDate(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return { iso: "", raw: "", kind: "empty" };
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { iso: raw, raw, kind: "date" };
+    const slash = raw.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+    if (slash) {
+      const iso = slash[3] + "-" + padDatePart(slash[1]) + "-" + padDatePart(slash[2]);
+      return { iso, raw, kind: "date" };
+    }
+    if (/^(available now|immediate|now|asap)$/i.test(raw)) return { iso: "", raw, kind: "now" };
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime()) && /[a-z]/i.test(raw) && /\d/.test(raw)) {
+      return { iso: isoFromDate(parsed), raw, kind: "date" };
+    }
+    return { iso: "", raw, kind: "custom" };
+  }
+
+  function matchPetPolicy(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return { choice: "", custom: "", raw: "" };
+    const exact = PET_POLICY_OPTIONS.find((item) => item.toLowerCase() === raw.toLowerCase());
+    if (exact) return { choice: exact, custom: "", raw };
+    const alias = PET_POLICY_ALIASES[raw.toLowerCase()];
+    if (alias) return { choice: alias, custom: "", raw };
+    return { choice: "__custom__", custom: raw, raw };
+  }
+
+  function availableDateFieldHtml(house) {
+    const parsed = parseAvailableDate(fieldValue(house, "available_date"));
+    const note = parsed.kind === "now" || parsed.kind === "custom"
+      ? "Current value: " + parsed.raw
+      : "";
+    return `<label class="field available-date-field"><span>available date</span>
+      <input type="date" data-available-picker value="${escapeHtml(parsed.iso)}" aria-label="Available date">
+      <input type="hidden" name="available_date" value="${escapeHtml(parsed.raw)}">
+      <div class="row available-date-actions">
+        <button class="btn btn-secondary" type="button" data-available-now>Available Now</button>
+        <span class="muted" data-available-note ${note ? "" : "hidden"}>${escapeHtml(note)}</span>
+      </div>
+    </label>`;
+  }
+
+  function petPolicyFieldHtml(house) {
+    const matched = matchPetPolicy(fieldValue(house, "pet_policy"));
+    const options = [`<option value="">Select pet policy</option>`]
+      .concat(PET_POLICY_OPTIONS.map((item) => `<option value="${escapeHtml(item)}"${matched.choice === item ? " selected" : ""}>${escapeHtml(item)}</option>`))
+      .concat([`<option value="__custom__"${matched.choice === "__custom__" ? " selected" : ""}>Custom...</option>`]);
+    return `<label class="field pet-policy-field"><span>pet policy</span>
+      <select name="pet_policy" data-pet-choice>${options.join("")}</select>
+      <input data-pet-custom type="text" value="${escapeHtml(matched.custom)}" placeholder="Enter a custom pet policy" ${matched.choice === "__custom__" ? "" : "hidden"}>
+    </label>`;
+  }
+
+  function openDatePicker(input) {
+    if (!input || input.type !== "date") return;
+    try {
+      if (typeof input.showPicker === "function") input.showPicker();
+    } catch (_err) {
+      input.focus();
+    }
+  }
+
+  function syncAvailableDateField(field, nextValue) {
+    const hidden = field.querySelector('input[name="available_date"]');
+    const picker = field.querySelector("[data-available-picker]");
+    const note = field.querySelector("[data-available-note]");
+    if (hidden) hidden.value = nextValue;
+    if (picker && /^\d{4}-\d{2}-\d{2}$/.test(nextValue)) picker.value = nextValue;
+    if (note) {
+      const parsed = parseAvailableDate(nextValue);
+      const show = parsed.kind === "now" || parsed.kind === "custom";
+      note.hidden = !show;
+      note.textContent = show ? "Current value: " + parsed.raw : "";
+    }
+  }
+
+  function resolvedHouseField(form, field) {
+    if (field === "available_date") {
+      const hidden = form.elements.available_date;
+      return hidden ? hidden.value : "";
+    }
+    if (field === "pet_policy") {
+      const select = form.elements.pet_policy;
+      if (select && select.value === "__custom__") {
+        const custom = form.querySelector("[data-pet-custom]");
+        return custom ? custom.value.trim() : "";
+      }
+      return select ? select.value : "";
+    }
+    return form.elements[field].value;
   }
 
   function rentComparisonRows(house) {
@@ -215,6 +349,8 @@
       </div>
       <form class="editor" data-edit="${house.id}">
         ${HOUSE_FIELDS.map((field) => {
+          if (field === "available_date") return availableDateFieldHtml(house);
+          if (field === "pet_policy") return petPolicyFieldHtml(house);
           const full = ["description", "amenities", "ai_notes", "address"].includes(field) ? " full" : "";
           const tag = ["description", "ai_notes"].includes(field) ? "textarea" : "input";
           return `<label class="field${full}"><span>${field.replaceAll("_", " ")}</span>${
@@ -821,7 +957,7 @@
     const id = form.getAttribute("data-edit");
     const payload = {};
     HOUSE_FIELDS.forEach((field) => {
-      payload[field] = form.elements[field].value;
+      payload[field] = resolvedHouseField(form, field);
     });
     payload.amenities = payload.amenities.split(",").map((item) => item.trim()).filter(Boolean);
     payload.virtual_tour_enabled = Boolean(form.elements.virtual_tour_enabled && form.elements.virtual_tour_enabled.checked && payload.virtual_tour_url);
@@ -1445,6 +1581,38 @@
     const hasUrl = /^https?:\/\//i.test(input.value.trim());
     toggle.disabled = !hasUrl;
     toggle.checked = hasUrl;
+  });
+
+  document.body.addEventListener("click", (event) => {
+    const picker = event.target.closest("[data-available-picker]");
+    if (picker) openDatePicker(picker);
+    const nowBtn = event.target.closest("[data-available-now]");
+    if (nowBtn) {
+      const field = nowBtn.closest(".available-date-field");
+      const pickerInput = field && field.querySelector("[data-available-picker]");
+      if (pickerInput) pickerInput.value = "";
+      if (field) syncAvailableDateField(field, "Available Now");
+    }
+  });
+  document.body.addEventListener("focusin", (event) => {
+    const picker = event.target.closest("[data-available-picker]");
+    if (picker) openDatePicker(picker);
+  });
+  document.body.addEventListener("change", (event) => {
+    const picker = event.target.closest("[data-available-picker]");
+    if (picker) {
+      const field = picker.closest(".available-date-field");
+      if (field) syncAvailableDateField(field, picker.value || "");
+    }
+    const petChoice = event.target.closest("[data-pet-choice]");
+    if (petChoice) {
+      const custom = petChoice.closest(".pet-policy-field") && petChoice.closest(".pet-policy-field").querySelector("[data-pet-custom]");
+      if (!custom) return;
+      const isCustom = petChoice.value === "__custom__";
+      custom.hidden = !isCustom;
+      if (isCustom) custom.focus();
+      else custom.value = "";
+    }
   });
 
   function publicSiteUrl() {
