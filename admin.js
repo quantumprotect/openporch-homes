@@ -341,8 +341,6 @@
     }
   });
 
-  const ADDRESS_BLOCK_RE = /\[ADDRESSES_START\][\s\S]*?\[ADDRESSES_END\]/;
-
   function promptAddressValues() {
     return [...document.querySelectorAll(".prompt-address")].map((input) => input.value.trim()).filter(Boolean);
   }
@@ -351,7 +349,11 @@
     const template = state.promptTemplate || $("prompt-output").value || "";
     const lines = (addresses.length ? addresses : ["<Paste California Address 1 here>"]).map((address, index) => (index + 1) + ". " + address);
     const block = "[ADDRESSES_START]\n" + lines.join("\n") + "\n[ADDRESSES_END]";
-    if (ADDRESS_BLOCK_RE.test(template)) return template.replace(ADDRESS_BLOCK_RE, block);
+    const start = template.lastIndexOf("[ADDRESSES_START]");
+    const end = template.lastIndexOf("[ADDRESSES_END]");
+    if (start >= 0 && end > start && template.slice(start, end).includes("\n")) {
+      return (template.slice(0, start) + block + template.slice(end + "[ADDRESSES_END]".length)).trim();
+    }
     return (template.trim() + "\n\n" + block).trim();
   }
 
@@ -452,11 +454,17 @@
         const body = new FormData();
         body.append("file", file);
         body.append("status", destination);
+        body.append("format", "report");
         data = await api("/api/admin/import", { method: "POST", body });
       } else {
+        const reportMode = $("import-mode-report").getAttribute("aria-pressed") === "true";
         data = await api("/api/admin/import", {
           method: "POST",
-          body: JSON.stringify({ text: $("import-json").value, status: destination }),
+          body: JSON.stringify({
+            text: $("import-json").value,
+            status: destination,
+            format: reportMode ? "report" : "json",
+          }),
         });
       }
       const where = data.status === "delisted" ? "the house list" : "pending review";

@@ -719,6 +719,11 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("2. 20 Second St, Berkeley, CA", prompt)
         self.assertIn("[SECTION_11_SUMMARY_AND_RENTER_NOTES]", prompt)
         self.assertNotIn("JSON array", prompt)
+        address_block = prompt.rsplit("[ADDRESSES_START]", 1)[-1]
+        self.assertIn("1. 10 First St, Oakland, CA", address_block)
+        self.assertIn("2. 20 Second St, Berkeley, CA", address_block)
+        self.assertNotIn("<Paste California Address 1 here>", address_block)
+        self.assertIn("between `[ADDRESSES_START]` and `[ADDRESSES_END]`", prompt)
         imported = self.client.post(
             "/api/admin/import",
             headers=self.auth(token),
@@ -964,6 +969,14 @@ class PacificCrestTests(unittest.TestCase):
         empty = self.client.post("/api/admin/import", headers=self.auth(token), json={"text": ""})
         self.assertEqual(empty.status_code, 400)
         self.assertIn("Paste", empty.get_json()["error"])
+        not_report = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": "not a report", "format": "report"},
+        )
+        self.assertEqual(not_report.status_code, 400)
+        self.assertIn("does not look like a California rental .txt report", not_report.get_json()["error"])
+        self.assertNotIn("Could not parse pasted JSON", not_report.get_json()["error"])
         malformed = self.client.post(
             "/api/admin/import",
             headers=self.auth(token),

@@ -2218,11 +2218,32 @@ def create_app(test_config=None):
             if isinstance(payload, dict):
                 status = payload.get("status") or payload.get("destination") or status
                 text = payload.get("text") or payload.get("report") or payload.get("json") or ""
-        return payload, text, import_status_from(status), uploaded_name
+        requested_format = "report" if uploaded_name else ""
+        if request.files:
+            requested_format = as_text(request.form.get("format")) or requested_format
+        if isinstance(payload, dict):
+            requested_format = requested_format or as_text(payload.get("format"))
+        return payload, text, import_status_from(status), uploaded_name, requested_format.lower()
 
-    def houses_from_import(payload, text):
+    def houses_from_import(payload, text, requested_format=""):
         diagnostics = {"warnings": [], "errors": [], "properties": []}
         source = text if isinstance(text, str) and text.strip() else ""
+        if requested_format in {"report", "txt", "text"}:
+            if not source:
+                raise ValueError("Paste a California rental .txt report or upload california_rental_report.txt.")
+            if not looks_like_rental_report(source):
+                raise ValueError(
+                    "This does not look like a California rental .txt report. "
+                    "Paste the report starting with ===BEGIN_CALIFORNIA_RENTAL_REPORT===, or switch to JSON import."
+                )
+            parsed = parse_rental_report(source)
+            return parsed["houses"], parsed["diagnostics"], "report"
+        if requested_format == "json":
+            if not source and not isinstance(payload, (dict, list)):
+                raise ValueError("Paste a house JSON object or a JSON list of houses.")
+            if source:
+                items = parse_json_houses(source)
+                return items, diagnostics, "json"
         if source and looks_like_rental_report(source):
             parsed = parse_rental_report(source)
             return parsed["houses"], parsed["diagnostics"], "report"
@@ -2250,8 +2271,8 @@ def create_app(test_config=None):
     def admin_import_houses():
         uploaded_name = ""
         try:
-            payload, text, status, uploaded_name = read_import_request()
-            items, diagnostics, source_format = houses_from_import(payload, text)
+            payload, text, status, uploaded_name, requested_format = read_import_request()
+            items, diagnostics, source_format = houses_from_import(payload, text, requested_format)
         except ReportParseError as exc:
             LOG.warning("import parse error filename=%s error=%s", uploaded_name, exc)
             return json_error(str(exc), 422, diagnostics=exc.diagnostics)

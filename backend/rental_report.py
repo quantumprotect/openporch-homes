@@ -12,7 +12,7 @@ PROMPT_PATH = Path(__file__).resolve().parent / "california_rental_report_prompt
 BEGIN_MARK = "===BEGIN_CALIFORNIA_RENTAL_REPORT==="
 END_MARK = "===END_CALIFORNIA_RENTAL_REPORT==="
 ADDRESSES_RE = re.compile(
-    r"\[ADDRESSES_START\].*?\[ADDRESSES_END\]",
+    r"(?m)^\[ADDRESSES_START\]\n.*?\n\[ADDRESSES_END\]\s*\Z",
     re.DOTALL,
 )
 PROPERTY_RE = re.compile(
@@ -153,8 +153,10 @@ def house_info_prompt(addresses):
     lines = [f"{index}. {address}" for index, address in enumerate(cleaned, start=1)]
     block = "[ADDRESSES_START]\n" + "\n".join(lines) + "\n[ADDRESSES_END]"
     template = load_prompt_template()
-    if ADDRESSES_RE.search(template):
-        return ADDRESSES_RE.sub(block, template).strip()
+    start = template.rfind("[ADDRESSES_START]")
+    end = template.rfind("[ADDRESSES_END]")
+    if start >= 0 and end > start and template[start:end].count("\n") >= 1:
+        return (template[:start] + block + template[end + len("[ADDRESSES_END]") :]).strip()
     return (template.rstrip() + "\n\n" + block).strip()
 
 
