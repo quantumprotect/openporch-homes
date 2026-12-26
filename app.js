@@ -271,16 +271,7 @@
       const drift = (i % 2 === 0 ? 18 : -14) + (i % 5);
       flakes.push(`<span class="snowflake" style="--x:${left}%;--s:${size}px;--d:${duration}s;--delay:${delay}s;--drift:${drift}px"></span>`);
     }
-    const bubbles = [];
-    for (let i = 0; i < 12; i += 1) {
-      const size = 10 + (i % 5) * 3;
-      const left = (i * 29 + 8) % 96;
-      const top = 8 + ((i * 17) % 78);
-      const delay = ((i * 0.53) % 6).toFixed(2);
-      const duration = (8 + (i % 5) * 1.3).toFixed(2);
-      bubbles.push(`<span class="frost-bubble" style="--x:${left}%;--y:${top}%;--s:${size}px;--d:${duration}s;--delay:${delay}s"></span>`);
-    }
-    root.innerHTML = flakes.join("") + bubbles.join("");
+    root.innerHTML = flakes.join("");
     root.dataset.ready = "1";
   }
 
