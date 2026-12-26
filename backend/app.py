@@ -61,6 +61,17 @@ from rental_report import (
     lowest_official_rent,
     rent_comparisons_from_fields,
 )
+from price_review import (
+    AUTO_PRICE_REVIEW_KEYS,
+    DEFAULT_AUTO_PRICE_REVIEW,
+    apply_auto_price_review,
+    coerce_auto_price_review_settings,
+    normalize_auto_price_review_settings,
+)
+from duplicates import (
+    duplicate_fields,
+    find_duplicate_matches,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 LOG = logging.getLogger("openporch")
@@ -119,13 +130,14 @@ NOTIFY_KEYS = (
     "notify_application",
     "notify_signup",
 )
-ADMIN_SETTING_KEYS = SETTING_KEYS + NOTIFY_KEYS + (
+ADMIN_SETTING_KEYS = SETTING_KEYS + NOTIFY_KEYS + AUTO_PRICE_REVIEW_KEYS + (
     "discord_webhook_url",
     "signup_verification_mode",
 )
 PUBLIC_SETTING_KEYS = SETTING_KEYS + ("signup_verification_mode", "homepage_showcase_mode")
 WEBSITE_THEMES = ("default", "christmas")
 SITE_SETTING_KEYS = ("website_theme", "holiday_promo_banner")
+PERSISTED_SITE_SETTING_KEYS = SITE_SETTING_KEYS + AUTO_PRICE_REVIEW_KEYS
 DEFAULT_PHONE = "(442) 439-3098"
 DEFAULT_OFFICE_ADDRESS = "Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)"
 PLACEHOLDER_PHONES = {"", "Available on request"}
@@ -152,6 +164,7 @@ DEFAULT_SETTINGS = {
     "homepage_showcase_mode": "standard",
     "website_theme": "default",
     "holiday_promo_banner": "1",
+    **DEFAULT_AUTO_PRICE_REVIEW,
     "admin_password_hash": "",
 }
 GEO_TIMEOUT = 2.5
@@ -600,6 +613,11 @@ def public_house(row, include_private=False):
         data["ai_notes"] = row["ai_notes"]
         data["photo_urls"] = json.loads(row["photo_urls"] or "[]")
         data["virtual_tour_enabled"] = bool(data["has_virtual_tour"])
+        base_rent = row["price_review_base_rent"] if "price_review_base_rent" in row.keys() else None
+        adjustment = row["price_review_adjustment"] if "price_review_adjustment" in row.keys() else None
+        data["price_review_base_rent"] = base_rent
+        data["price_review_adjustment"] = adjustment
+        data["price_review_applied"] = adjustment not in (None, "", 0, 0.0)
     return data
 
 
@@ -743,7 +761,9 @@ def create_app(test_config=None):
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 view_count INTEGER NOT NULL DEFAULT 0,
-                rent_comparisons_json TEXT NOT NULL DEFAULT '[]'
+                rent_comparisons_json TEXT NOT NULL DEFAULT '[]',
+                price_review_base_rent REAL,
+                price_review_adjustment REAL
             );
             CREATE TABLE IF NOT EXISTS applications (
                 id TEXT PRIMARY KEY,
@@ -852,7 +872,7 @@ def create_app(test_config=None):
                 "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
                 (key, value),
             )
-        for key in SITE_SETTING_KEYS:
+        for key in PERSISTED_SITE_SETTING_KEYS:
             stored = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
             value = stored[0] if stored and stored[0] not in (None, "") else DEFAULT_SETTINGS[key]
             if key == "website_theme" and value not in WEBSITE_THEMES:
@@ -861,6 +881,22 @@ def create_app(test_config=None):
                 value = normalize_flag(value)
             conn.execute(
                 "INSERT OR IGNORE INTO site_settings(key, value) VALUES (?, ?)",
+                (key, value),
+            )
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+        stored_review = {
+            key: (
+                conn.execute("SELECT value FROM site_settings WHERE key = ?", (key,)).fetchone() or [DEFAULT_SETTINGS[key]]
+            )[0]
+            for key in AUTO_PRICE_REVIEW_KEYS
+        }
+        normalized_review = coerce_auto_price_review_settings(stored_review)
+        for key, value in normalized_review.items():
+            conn.execute(
+                "INSERT INTO site_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
             conn.execute(
@@ -890,6 +926,10 @@ def create_app(test_config=None):
             )
         if "rent_comparisons_json" not in columns:
             conn.execute("ALTER TABLE houses ADD COLUMN rent_comparisons_json TEXT NOT NULL DEFAULT '[]'")
+        if "price_review_base_rent" not in columns:
+            conn.execute("ALTER TABLE houses ADD COLUMN price_review_base_rent REAL")
+        if "price_review_adjustment" not in columns:
+            conn.execute("ALTER TABLE houses ADD COLUMN price_review_adjustment REAL")
         app_columns = [item[1] for item in conn.execute("PRAGMA table_info(applications)").fetchall()]
         if "answers_json" not in app_columns:
             conn.execute("ALTER TABLE applications ADD COLUMN answers_json TEXT NOT NULL DEFAULT '{}'")
@@ -1051,6 +1091,7 @@ def create_app(test_config=None):
         theme = as_text(data.get("website_theme")).lower()
         data["website_theme"] = theme if theme in WEBSITE_THEMES else "default"
         data["holiday_promo_banner"] = normalize_flag(data.get("holiday_promo_banner", "1"))
+        data.update(coerce_auto_price_review_settings(data))
         return data
 
     def public_settings_payload():
@@ -1071,7 +1112,7 @@ def create_app(test_config=None):
             "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, stored),
         )
-        if key in SITE_SETTING_KEYS:
+        if key in PERSISTED_SITE_SETTING_KEYS:
             db().execute(
                 "INSERT INTO site_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, stored),
@@ -1247,6 +1288,36 @@ def create_app(test_config=None):
 
     def house_row(house_id):
         return db().execute("SELECT * FROM houses WHERE id = ?", (house_id,)).fetchone()
+
+    def all_house_match_rows():
+        rows = db().execute(
+            "SELECT id, title, address, city, state, zip_code, status FROM houses"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def duplicate_info_for(address="", city="", zip_code="", state="", exclude_id="", extra_houses=None):
+        houses = all_house_match_rows()
+        if extra_houses:
+            houses.extend(extra_houses)
+        matches = find_duplicate_matches(
+            {"address": address, "city": city, "zip_code": zip_code, "state": state},
+            houses,
+            exclude_id=exclude_id,
+        )
+        return duplicate_fields(matches)
+
+    def admin_house_payload(row):
+        house = public_house(row, include_private=True)
+        house.update(
+            duplicate_info_for(
+                house.get("address"),
+                house.get("city"),
+                house.get("zip_code"),
+                house.get("state"),
+                exclude_id=house.get("id"),
+            )
+        )
+        return house
 
     def save_photos(house_id, photos):
         db().execute(
@@ -1591,14 +1662,19 @@ def create_app(test_config=None):
         house_id = as_text(fields.get("id")) or uuid.uuid4().hex
         now = utc_now()
         photos = fields.get("photos") or []
+        reviewed = apply_auto_price_review(fields.get("rent_price"), get_settings())
+        rent_price = reviewed["rent_price"] if reviewed else fields.get("rent_price")
+        price_review_base_rent = reviewed["price_review_base_rent"] if reviewed else None
+        price_review_adjustment = reviewed["price_review_adjustment"] if reviewed else None
         db().execute(
             """
             INSERT INTO houses (
                 id, title, address, city, state, zip_code, neighborhood, rent_price, deposit,
                 beds, baths, sqft, property_type, year_built, available_date, pet_policy, parking,
                 lease_term, description, amenities, zillow_url, virtual_tour_url, virtual_tour_enabled, photos, photo_urls,
-                ai_notes, rent_comparisons_json, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ai_notes, rent_comparisons_json, status, created_at, updated_at,
+                price_review_base_rent, price_review_adjustment
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 house_id,
@@ -1608,7 +1684,7 @@ def create_app(test_config=None):
                 fields.get("state") or "CA",
                 fields.get("zip_code") or "",
                 fields.get("neighborhood") or "",
-                fields.get("rent_price"),
+                rent_price,
                 fields.get("deposit"),
                 fields.get("beds"),
                 fields.get("baths"),
@@ -1634,6 +1710,8 @@ def create_app(test_config=None):
                 status,
                 now,
                 now,
+                price_review_base_rent,
+                price_review_adjustment,
             ),
         )
         db().commit()
@@ -1694,20 +1772,30 @@ def create_app(test_config=None):
             LOG.exception("lookup image download failed address=%s; adding house without photos", address)
             photos, skipped = [], [{"url": "", "reason": "image download failed"}]
         fields["photos"] = photos
+        prior = duplicate_info_for(
+            fields.get("address") or address,
+            fields.get("city"),
+            fields.get("zip_code"),
+            fields.get("state"),
+        )
+        if not prior["is_duplicate"]:
+            prior = duplicate_info_for(address)
         row = insert_house(fields, status="pending")
-        house = public_house(row, include_private=True)
+        house = admin_house_payload(row)
         image_info = image_import_summary(photos, skipped, source_urls)
         LOG.info(
-            "lookup created house_id=%s address=%s photos=%s skipped=%s no_images=%s",
+            "lookup created house_id=%s address=%s photos=%s skipped=%s no_images=%s duplicate=%s",
             house["id"],
             house.get("address"),
             len(photos),
             len(skipped),
             image_info["no_images_found"],
+            prior["is_duplicate"],
         )
         return {
             "ok": True,
             "house": house,
+            **prior,
             "warnings": diagnostics.get("warnings") or [],
             **image_info,
         }
@@ -2204,6 +2292,11 @@ def create_app(test_config=None):
                         "photos_downloaded": item["photos_downloaded"],
                         "photos_skipped": item["photos_skipped"],
                         "warnings": item.get("warnings") or [],
+                        "is_duplicate": item.get("is_duplicate"),
+                        "matches": item.get("matches") or [],
+                        "existing_matches": item.get("existing_matches") or [],
+                        "duplicate_warning": item.get("duplicate_warning") or "",
+                        "duplicate_lists": item.get("duplicate_lists") or [],
                     }
                 )
             except (ValueError, RuntimeError, ReportParseError) as exc:
@@ -2219,14 +2312,126 @@ def create_app(test_config=None):
                     }
                 )
         succeeded = sum(1 for item in results if item["ok"])
+        batch_duplicates = []
+        seen_batch = []
+        for address in addresses:
+            info = duplicate_info_for(address, extra_houses=seen_batch)
+            if info["is_duplicate"]:
+                batch_duplicates.append({"address": as_text(address), **info})
+            seen_batch.append(
+                {
+                    "id": f"batch:{len(seen_batch)}",
+                    "title": as_text(address),
+                    "address": as_text(address),
+                    "city": "",
+                    "state": "CA",
+                    "zip_code": "",
+                    "status": "pending",
+                    "list_name": "this batch",
+                }
+            )
         return jsonify(
             {
                 "ok": True,
                 "results": results,
                 "succeeded": succeeded,
                 "failed": len(results) - succeeded,
+                "duplicates": batch_duplicates,
+                "is_duplicate": bool(batch_duplicates),
             }
         )
+
+    def read_duplicate_check_addresses():
+        payload = request.get_json(silent=True) or {}
+        addresses = []
+        if request.method == "GET":
+            raw = request.args.get("address") or request.args.get("addresses") or ""
+            addresses = [part.strip() for part in str(raw).split("\n") if part.strip()]
+            if request.args.get("address") and "," in request.args.get("address") and "\n" not in request.args.get("address"):
+                addresses = [request.args.get("address").strip()]
+        else:
+            if payload.get("address"):
+                addresses.append(payload.get("address"))
+            extra = payload.get("addresses") or []
+            if isinstance(extra, str):
+                extra = [line.strip() for line in extra.splitlines() if line.strip()]
+            addresses.extend(extra)
+        report_text = ""
+        if request.method != "GET":
+            report_text = as_text(payload.get("text") or payload.get("report") or "")
+        if report_text:
+            try:
+                items, _diagnostics, _fmt = houses_from_import(payload, report_text, as_text(payload.get("format")))
+            except Exception:
+                items = []
+            for item in items:
+                if isinstance(item, dict):
+                    address = as_text(item.get("address") or item.get("NORMALIZED_ADDRESS") or item.get("INPUT_ADDRESS") or item.get("title"))
+                    if address:
+                        addresses.append(address)
+        cleaned = []
+        for item in addresses:
+            text = as_text(item)
+            if text:
+                cleaned.append(text)
+        return cleaned, payload
+
+    def duplicate_check_response(addresses, payload=None):
+        payload = payload or {}
+        city = as_text(payload.get("city") or request.args.get("city"))
+        zip_code = as_text(payload.get("zip_code") or request.args.get("zip_code"))
+        state = as_text(payload.get("state") or request.args.get("state"))
+        exclude_id = as_text(payload.get("exclude_id") or request.args.get("exclude_id"))
+        if not addresses:
+            return json_error("Provide an address or a list of addresses.")
+        results = []
+        seen_batch = []
+        for address in addresses:
+            info = duplicate_info_for(
+                address,
+                city if len(addresses) == 1 else "",
+                zip_code if len(addresses) == 1 else "",
+                state if len(addresses) == 1 else "",
+                exclude_id=exclude_id,
+                extra_houses=seen_batch,
+            )
+            results.append({"address": address, **info})
+            seen_batch.append(
+                {
+                    "id": f"batch:{len(seen_batch)}",
+                    "title": address,
+                    "address": address,
+                    "city": city if len(addresses) == 1 else "",
+                    "state": state or "CA",
+                    "zip_code": zip_code if len(addresses) == 1 else "",
+                    "status": "pending",
+                    "list_name": "this batch",
+                }
+            )
+        matches = []
+        for item in results:
+            matches.extend(item.get("matches") or [])
+        summary = duplicate_fields(matches)
+        first = results[0]
+        body = {
+            "ok": True,
+            "is_duplicate": any(item["is_duplicate"] for item in results),
+            "matches": first["matches"] if len(results) == 1 else matches,
+            "existing_matches": first["existing_matches"] if len(results) == 1 else matches,
+            "duplicate_warning": first["duplicate_warning"] if len(results) == 1 else summary["duplicate_warning"],
+            "duplicate_lists": first["duplicate_lists"] if len(results) == 1 else summary["duplicate_lists"],
+            "results": results,
+        }
+        return jsonify(body)
+
+    @app.get("/api/admin/houses/check-duplicate")
+    @app.post("/api/admin/houses/check-duplicate")
+    @app.get("/api/houses/check-duplicate")
+    @app.post("/api/houses/check-duplicate")
+    @require_admin
+    def admin_check_duplicate():
+        addresses, payload = read_duplicate_check_addresses()
+        return duplicate_check_response(addresses, payload)
 
     @app.get("/api/admin/houses")
     @require_admin
@@ -2242,7 +2447,7 @@ def create_app(test_config=None):
             params.append(status)
         sql += " ORDER BY updated_at DESC"
         rows = db().execute(sql, params).fetchall()
-        houses = [public_house(row, include_private=True) for row in rows]
+        houses = [admin_house_payload(row) for row in rows]
         if q:
             houses = [
                 house
@@ -2274,8 +2479,15 @@ def create_app(test_config=None):
         fields["photos"] = []
         fields["photo_urls"] = as_url_list(payload.get("photo_urls"))
         fields["rent_comparisons"] = rent_comparisons_from_fields(payload)
+        prior = duplicate_info_for(
+            fields.get("address"),
+            fields.get("city"),
+            fields.get("zip_code"),
+            fields.get("state"),
+        )
         row = insert_house(fields, status=status)
-        return jsonify({"ok": True, "house": public_house(row, include_private=True)}), 201
+        house = admin_house_payload(row)
+        return jsonify({"ok": True, "house": house, **prior}), 201
 
     @app.get("/api/admin/houses/<house_id>")
     @require_admin
@@ -2283,7 +2495,7 @@ def create_app(test_config=None):
         row = house_row(house_id)
         if not row:
             return json_error("House not found.", 404)
-        return jsonify({"ok": True, "house": public_house(row, include_private=True)})
+        return jsonify({"ok": True, "house": admin_house_payload(row)})
 
     @app.put("/api/admin/houses/<house_id>")
     @require_admin
@@ -2296,7 +2508,7 @@ def create_app(test_config=None):
             updated = apply_house_updates(row, payload)
         except ValueError as exc:
             return json_error(str(exc))
-        return jsonify({"ok": True, "house": public_house(updated, include_private=True)})
+        return jsonify({"ok": True, "house": admin_house_payload(updated)})
 
     @app.delete("/api/admin/houses/<house_id>")
     @require_admin
@@ -2540,6 +2752,12 @@ def create_app(test_config=None):
             fallback = as_text(item.get("address") or item.get("title")) or f"Imported house {index + 1}"
             try:
                 fields = item if source_format == "report" else normalize_lookup(item, fallback)
+                prior = duplicate_info_for(
+                    fields.get("address") or fallback,
+                    fields.get("city"),
+                    fields.get("zip_code"),
+                    fields.get("state"),
+                )
                 source_urls = fields.get("photo_urls") or []
                 try:
                     photos, skipped = attach_downloaded_photos(source_urls)
@@ -2549,13 +2767,17 @@ def create_app(test_config=None):
                 fields["photos"] = photos
                 row = insert_house(fields, status=status)
                 image_info = image_import_summary(photos, skipped, source_urls)
+                house = admin_house_payload(row)
                 created.append(
                     {
-                        "house": public_house(row, include_private=True),
+                        "house": house,
                         "warnings": item.get("warnings") or [],
+                        **prior,
                         **image_info,
                     }
                 )
+                if prior["is_duplicate"] and prior["duplicate_warning"] not in warnings:
+                    warnings.append(prior["duplicate_warning"])
             except Exception as exc:
                 LOG.exception("import failed for item index=%s address=%s", index, fallback)
                 errors.append({"index": index, "address": fallback, "error": str(exc)})
@@ -2595,6 +2817,19 @@ def create_app(test_config=None):
                 ),
                 "status": status,
                 "format": source_format,
+                "duplicates": [
+                    {
+                        "address": item["house"].get("address"),
+                        "is_duplicate": item.get("is_duplicate"),
+                        "matches": item.get("matches") or [],
+                        "existing_matches": item.get("existing_matches") or [],
+                        "duplicate_warning": item.get("duplicate_warning") or "",
+                        "duplicate_lists": item.get("duplicate_lists") or [],
+                    }
+                    for item in created
+                    if item.get("is_duplicate")
+                ],
+                "is_duplicate": any(item.get("is_duplicate") for item in created),
             }
         ), 201
 
@@ -2612,7 +2847,7 @@ def create_app(test_config=None):
             (status, utc_now(), house_id),
         )
         db().commit()
-        return jsonify({"ok": True, "house": public_house(house_row(house_id), include_private=True)})
+        return jsonify({"ok": True, "house": admin_house_payload(house_row(house_id))})
 
     @app.post("/api/admin/houses/<house_id>/discard")
     @require_admin
@@ -2644,7 +2879,7 @@ def create_app(test_config=None):
             (status, utc_now(), house_id),
         )
         db().commit()
-        return jsonify({"ok": True, "house": public_house(house_row(house_id), include_private=True)})
+        return jsonify({"ok": True, "house": admin_house_payload(house_row(house_id))})
 
     @app.post("/api/admin/houses/<house_id>/photos")
     @require_admin
@@ -2724,7 +2959,7 @@ def create_app(test_config=None):
         next_photos = normalize_photos(next_photos, cover_id=cover_id)
         save_photos(house_id, next_photos)
         LOG.info("photos reordered house_id=%s count=%s cover=%s", house_id, len(next_photos), next_photos[0]["id"] if next_photos else "")
-        return jsonify({"ok": True, "house": public_house(house_row(house_id), include_private=True)})
+        return jsonify({"ok": True, "house": admin_house_payload(house_row(house_id))})
 
     @app.delete("/api/admin/houses/<house_id>/photos/<photo_id>")
     @require_admin
@@ -2746,7 +2981,7 @@ def create_app(test_config=None):
         remaining = normalize_photos(remaining)
         save_photos(house_id, remaining)
         LOG.info("photo deleted house_id=%s photo_id=%s remaining=%s", house_id, photo_id, len(remaining))
-        return jsonify({"ok": True, "house": public_house(house_row(house_id), include_private=True)})
+        return jsonify({"ok": True, "house": admin_house_payload(house_row(house_id))})
 
     @app.get("/api/admin/application-form")
     @require_admin
@@ -2983,6 +3218,13 @@ def create_app(test_config=None):
         if "holiday_promo_banner" in incoming:
             incoming = dict(incoming)
             incoming["holiday_promo_banner"] = normalize_flag(incoming.get("holiday_promo_banner"))
+        if any(key in incoming for key in AUTO_PRICE_REVIEW_KEYS):
+            try:
+                normalized_review = normalize_auto_price_review_settings(incoming, get_settings())
+            except ValueError as exc:
+                return json_error(str(exc))
+            incoming = dict(incoming)
+            incoming.update(normalized_review)
         for key in ADMIN_SETTING_KEYS:
             if key not in incoming:
                 continue
@@ -2992,6 +3234,20 @@ def create_app(test_config=None):
             set_setting(key, value)
         db().commit()
         return jsonify({"ok": True, "settings": admin_settings_payload()})
+
+    @app.get("/api/admin/site-settings")
+    @require_admin
+    def admin_get_site_settings():
+        settings = get_settings()
+        return jsonify(
+            {
+                "ok": True,
+                "settings": {
+                    key: settings.get(key, DEFAULT_SETTINGS.get(key, ""))
+                    for key in PERSISTED_SITE_SETTING_KEYS
+                },
+            }
+        )
 
     @app.put("/api/admin/site-settings")
     @app.post("/api/admin/site-settings")
@@ -3007,8 +3263,13 @@ def create_app(test_config=None):
                 return json_error(str(exc))
         if "holiday_promo_banner" in incoming:
             updates["holiday_promo_banner"] = normalize_flag(incoming.get("holiday_promo_banner"))
+        if any(key in incoming for key in AUTO_PRICE_REVIEW_KEYS):
+            try:
+                updates.update(normalize_auto_price_review_settings(incoming, get_settings()))
+            except ValueError as exc:
+                return json_error(str(exc))
         if not updates:
-            return json_error("Provide website_theme or holiday_promo_banner.")
+            return json_error("Provide website_theme, holiday_promo_banner, or auto price review settings.")
         for key, value in updates.items():
             set_setting(key, value)
         db().commit()
@@ -3016,7 +3277,10 @@ def create_app(test_config=None):
         return jsonify(
             {
                 "ok": True,
-                "settings": {key: settings.get(key, DEFAULT_SETTINGS.get(key, "")) for key in SITE_SETTING_KEYS},
+                "settings": {
+                    key: settings.get(key, DEFAULT_SETTINGS.get(key, ""))
+                    for key in PERSISTED_SITE_SETTING_KEYS
+                },
             }
         )
 
@@ -3359,11 +3623,31 @@ def create_app(test_config=None):
             text = "/" + text
         return request_origin() + text
 
+    def clean_public_site_url(value):
+        candidate = as_text(value).split("#", 1)[0]
+        parsed = urlparse(candidate)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return "https://quantumprotect.github.io/openporch-homes/"
+        path = parsed.path or "/"
+        lowered = path.lower()
+        if lowered.endswith("/index.html"):
+            path = path[: -len("index.html")]
+        elif lowered.endswith("index.html"):
+            path = path[: -len("index.html")]
+        elif lowered.endswith("/admin.html"):
+            path = path[: -len("admin.html")] + "admin/"
+        elif lowered.endswith(".html"):
+            path = path[: -5]
+        if not path:
+            path = "/"
+        cleaned = parsed._replace(path=path, fragment="").geturl()
+        return cleaned
+
     def public_site_url(override=""):
         candidate = as_text(override) or app.config.get("PUBLIC_SITE_URL") or ""
         parsed = urlparse(candidate)
         if parsed.scheme in {"http", "https"} and parsed.netloc:
-            return candidate.split("#", 1)[0]
+            return clean_public_site_url(candidate)
         return "https://quantumprotect.github.io/openporch-homes/"
 
     def house_share_copy(house):
@@ -3511,13 +3795,16 @@ def create_app(test_config=None):
         share_url = request_origin() + f"/share/{quote(house_id)}"
         site = public_site_url(request.args.get("site"))
         listing_base = site.split("?", 1)[0]
+        if listing_base.lower().endswith(".html"):
+            listing_base = clean_public_site_url(listing_base)
         joiner = "&" if "?" in site else "?"
-        if listing_base.endswith(".html") or listing_base.endswith("/"):
+        if listing_base.endswith("/"):
             listing_url = listing_base + "?house=" + quote(house_id)
         else:
             listing_url = listing_base.rstrip("/") + "/?house=" + quote(house_id)
         if "?" in site and "house=" not in site:
             listing_url = site + joiner + "house=" + quote(house_id)
+        listing_url = listing_url.replace("index.html", "").replace(".html", "")
         safe_title = html_escape(title)
         safe_description = html_escape(description)
         safe_address = html_escape(address)
