@@ -28,13 +28,13 @@ Frontend is intended for GitHub Pages from `main` `/`. Backend is intended for O
 
 ## Capabilities and Constraints
 
-Public: search and filter public houses, favorites in `localStorage`, property detail with gallery and virtual tour, rental application (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings.
+Public: search and filter public houses, favorites in `localStorage`, property detail with gallery and virtual tour, tap-to-reveal phone number, renter sign-in/register with email or Openporch Protect captcha, rental application (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings.
 
-Admin: token auth, single and batch Gemini lookup with automatic photo download, pending review, inventory list/delist/edit/delete, applications, chat inbox, site settings.
+Admin: token auth, single and batch Gemini lookup with automatic photo download, pending review, inventory list/delist/edit/delete, applications, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, and admin password change.
 
 House status is `pending`, `delisted`, or `public`. Public API returns only `public` houses.
 
-Do not invent a DRE license number, real office address, or live listing inventory. Default settings copy is editable placeholder text.
+Do not invent a DRE license number or live listing inventory. Default office copy is Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment) and the default contact phone is (442) 439-3098. Both remain editable in Admin → Site Settings.
 
 ## Brand Commitments
 

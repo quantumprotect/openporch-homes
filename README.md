@@ -2,7 +2,7 @@
 
 California residential rental listings site with a zero-build HTML/CSS/JS frontend and a portable Flask + SQLite backend.
 
-- Public site: `index.html`
+- Public site: https://quantumprotect.github.io/openporch-homes/
 - Admin dashboard: `admin.html`
 - API config: `config.js`
 - Backend: `backend/`

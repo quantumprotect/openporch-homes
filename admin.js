@@ -64,6 +64,7 @@
     if (tab === "pending") loadPending();
     if (tab === "houses") loadHouses();
     if (tab === "applications") loadApps();
+    if (tab === "renters") loadRenters();
     if (tab === "chat") loadThreads();
     if (tab === "settings") loadSettings();
   }
@@ -189,11 +190,40 @@
     if (mark) loadThreads();
   }
 
+  async function loadRenters() {
+    const data = await api("/api/admin/renters");
+    const renters = data.renters || [];
+    $("renter-list").innerHTML = renters.map((item) => `<article class="item">
+      <div class="item-head">
+        <div>
+          <strong>${escapeHtml(item.full_name)}</strong>
+          <div class="muted">${escapeHtml(item.email)} · ${escapeHtml(item.phone || "No phone")}</div>
+        </div>
+        <span class="muted">${item.email_verified ? "Verified" : "Unverified"}</span>
+      </div>
+      <div class="muted">Move-in ${escapeHtml(item.move_in_date || "n/a")} · Joined ${escapeHtml((item.created_at || "").slice(0, 10))}</div>
+    </article>`).join("") || `<div class="card muted">No registered renters yet.</div>`;
+  }
+
+  function checkedValue(form, name) {
+    return form.elements[name] && form.elements[name].checked ? "1" : "0";
+  }
+
   async function loadSettings() {
     const data = await api("/api/admin/settings");
+    const settings = data.settings || {};
     const form = $("settings-form");
-    Object.entries(data.settings || {}).forEach(([key, value]) => {
+    Object.entries(settings).forEach(([key, value]) => {
       if (form.elements[key]) form.elements[key].value = value || "";
+    });
+    const discord = $("discord-form");
+    discord.elements.discord_webhook_url.value = settings.discord_webhook_url || "";
+    ["notify_visit", "notify_house_view", "notify_phone_view", "notify_application", "notify_signup"].forEach((key) => {
+      discord.elements[key].checked = String(settings[key] ?? "1") !== "0";
+    });
+    const mode = settings.signup_verification_mode === "email" ? "email" : "robot";
+    $("signup-mode-form").querySelectorAll('input[name="signup_verification_mode"]').forEach((input) => {
+      input.checked = input.value === mode;
     });
   }
 
@@ -388,6 +418,79 @@
     const payload = Object.fromEntries(new FormData(event.target).entries());
     await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(payload) });
     $("settings-status").hidden = false;
+  });
+
+  $("discord-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("discord-status").hidden = true;
+    $("discord-error").hidden = true;
+    const form = event.target;
+    try {
+      await api("/api/admin/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          discord_webhook_url: form.elements.discord_webhook_url.value.trim(),
+          notify_visit: checkedValue(form, "notify_visit"),
+          notify_house_view: checkedValue(form, "notify_house_view"),
+          notify_phone_view: checkedValue(form, "notify_phone_view"),
+          notify_application: checkedValue(form, "notify_application"),
+          notify_signup: checkedValue(form, "notify_signup"),
+        }),
+      });
+      $("discord-status").hidden = false;
+      $("discord-status").textContent = "Discord settings saved.";
+    } catch (err) {
+      $("discord-error").hidden = false;
+      $("discord-error").textContent = err.message;
+    }
+  });
+
+  $("test-discord").addEventListener("click", async () => {
+    $("discord-status").hidden = true;
+    $("discord-error").hidden = true;
+    try {
+      await api("/api/admin/test-discord", { method: "POST", body: "{}" });
+      $("discord-status").hidden = false;
+      $("discord-status").textContent = "Test notification sent.";
+    } catch (err) {
+      $("discord-error").hidden = false;
+      $("discord-error").textContent = err.message;
+    }
+  });
+
+  $("signup-mode-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const mode = new FormData(event.target).get("signup_verification_mode");
+    await api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ signup_verification_mode: mode }) });
+    $("signup-mode-status").hidden = false;
+  });
+
+  $("password-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("password-status").hidden = true;
+    $("password-error").hidden = true;
+    const form = event.target;
+    const current = form.elements.current_password.value;
+    const next = form.elements.new_password.value;
+    const confirm = form.elements.confirm_password.value;
+    if (next !== confirm) {
+      $("password-error").hidden = false;
+      $("password-error").textContent = "New password and confirmation do not match.";
+      return;
+    }
+    try {
+      const data = await api("/api/admin/change-password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: current, new_password: next }),
+      });
+      state.token = data.token;
+      localStorage.setItem(TOKEN_KEY, state.token);
+      form.reset();
+      $("password-status").hidden = false;
+    } catch (err) {
+      $("password-error").hidden = false;
+      $("password-error").textContent = err.message;
+    }
   });
 
   async function boot() {

@@ -8,6 +8,7 @@ Flask + SQLite backend for the Openporch Homes GitHub Pages frontend. Uses Flask
 cd backend
 cp .env.example .env
 # set ADMIN_PASSWORD, SECRET_KEY, and GEMINI_API_KEY in .env
+# optional: DISCORD_WEBHOOK_URL, RESEND_API_KEY or BREVO_API_KEY or SMTP_*
 python3 -m pip install -r requirements.txt
 python3 app.py
 ```
