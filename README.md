@@ -21,7 +21,7 @@ House and neighborhood photography in `site-design.json` is for site design only
 
 The public homepage no longer links to Admin. Open `admin.html` directly. The rental application form opens from the homepage CTA instead of sitting expanded on the page. Admins can redesign that form in **Application Form Builder**, then review, PDF-download, or ZIP-export saved applications.
 
-Admin → Site & Contact Settings includes **Website Theme** (Default or Christmas) and an independent **Holiday Special Rental Offer** banner toggle. The Christmas theme restyles the public site and adds gentle snowfall; switching back to Default removes that styling. The holiday banner appears on the homepage and in Saved Houses while it is enabled.
+Admin → Site & Contact Settings includes **Gemini API Keys & Quota Fallback**, **Website Theme** (Default or Christmas), and an independent **Holiday Special Rental Offer** banner toggle. Lookups keep using the active Gemini key until it reaches quota, then automatically switch to the next key and stay on it. The Christmas theme restyles the public site and adds gentle snowfall; switching back to Default removes that styling. The holiday banner appears on the homepage and in Saved Houses while it is enabled.
 
 ## Backend
 

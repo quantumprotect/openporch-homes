@@ -1,7 +1,7 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [] };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [] };
 
   const $ = (id) => document.getElementById(id);
   const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
@@ -570,6 +570,45 @@
       input.checked = input.value === theme;
     });
     $("holiday-offer-form").elements.holiday_promo_banner.checked = String(settings.holiday_promo_banner ?? "1") !== "0";
+    try {
+      await loadGeminiKeys();
+    } catch (err) {
+      $("gemini-key-list").innerHTML = `<p class="muted">Gemini API keys could not be loaded right now.</p>`;
+      $("gemini-key-error").hidden = false;
+      $("gemini-key-error").textContent = err.message;
+    }
+  }
+
+  function geminiKeyRowHtml(item, index, total) {
+    const quota = item.quota_exhausted_at
+      ? `<span class="gemini-badge quota">Quota hit · ${escapeHtml(formatStamp(item.quota_exhausted_at))}</span>`
+      : "";
+    const active = item.is_active ? `<span class="gemini-badge active">Active</span>` : "";
+    return `<article class="gemini-key-row${item.is_active ? " is-active" : ""}" data-gemini-key="${item.id}">
+      <div class="gemini-key-head">
+        <div>
+          <strong>${escapeHtml(item.label || ("Key " + (index + 1)))}</strong>
+          <div class="gemini-key-preview">${escapeHtml(item.masked_key || "••••")}</div>
+          <div class="muted">Fallback position ${index + 1} of ${total}${item.last_used_at ? " · Last used " + escapeHtml(formatStamp(item.last_used_at)) : ""}</div>
+          ${item.last_error ? `<div class="muted">${escapeHtml(item.last_error)}</div>` : ""}
+        </div>
+        <div class="gemini-key-meta">${active}${quota}</div>
+      </div>
+      <div class="row">
+        <button class="btn btn-secondary" type="button" data-gemini-activate="${item.id}" ${item.is_active ? "disabled" : ""}>Set Active</button>
+        <button class="btn btn-secondary" type="button" data-gemini-move="${item.id}" data-dir="-1" ${index === 0 ? "disabled" : ""}>Move Up</button>
+        <button class="btn btn-secondary" type="button" data-gemini-move="${item.id}" data-dir="1" ${index === total - 1 ? "disabled" : ""}>Move Down</button>
+        <button class="btn btn-danger" type="button" data-gemini-delete="${item.id}">Delete</button>
+      </div>
+    </article>`;
+  }
+
+  async function loadGeminiKeys() {
+    const data = await api("/api/admin/gemini-keys");
+    const keys = data.keys || [];
+    state.geminiKeys = keys;
+    $("gemini-key-list").innerHTML = keys.map((item, index) => geminiKeyRowHtml(item, index, keys.length)).join("")
+      || `<p class="muted">No Gemini API keys yet. Add a key below to start address lookups.</p>`;
   }
 
   function selectedIds(group) {
@@ -1365,6 +1404,61 @@
     const mode = new FormData(event.target).get("signup_verification_mode");
     await api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ signup_verification_mode: mode }) });
     $("signup-mode-status").hidden = false;
+  });
+
+  $("gemini-key-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("gemini-key-status").hidden = true;
+    $("gemini-key-error").hidden = true;
+    try {
+      await api("/api/admin/gemini-keys", {
+        method: "POST",
+        body: JSON.stringify({
+          api_key: $("gemini-key-value").value,
+          label: $("gemini-key-label").value.trim(),
+          set_active: $("gemini-key-set-active").checked,
+        }),
+      });
+      event.target.reset();
+      $("gemini-key-status").hidden = false;
+      $("gemini-key-status").textContent = "Gemini API key added.";
+      await loadGeminiKeys();
+    } catch (err) {
+      $("gemini-key-error").hidden = false;
+      $("gemini-key-error").textContent = err.message;
+    }
+  });
+  $("gemini-key-list").addEventListener("click", async (event) => {
+    const activate = event.target.closest("[data-gemini-activate]");
+    const move = event.target.closest("[data-gemini-move]");
+    const del = event.target.closest("[data-gemini-delete]");
+    $("gemini-key-status").hidden = true;
+    $("gemini-key-error").hidden = true;
+    try {
+      if (activate) {
+        await api("/api/admin/gemini-keys/" + activate.getAttribute("data-gemini-activate") + "/activate", {
+          method: "PUT",
+          body: JSON.stringify({ clear_quota: true }),
+        });
+        await loadGeminiKeys();
+      }
+      if (move) {
+        const ids = (state.geminiKeys || []).map((item) => item.id);
+        const index = ids.indexOf(Number(move.getAttribute("data-gemini-move")));
+        const next = index + Number(move.getAttribute("data-dir"));
+        if (index < 0 || next < 0 || next >= ids.length) return;
+        [ids[index], ids[next]] = [ids[next], ids[index]];
+        await api("/api/admin/gemini-keys/reorder", { method: "PUT", body: JSON.stringify({ ids }) });
+        await loadGeminiKeys();
+      }
+      if (del && confirm("Delete this Gemini API key?")) {
+        await api("/api/admin/gemini-keys/" + del.getAttribute("data-gemini-delete"), { method: "DELETE" });
+        await loadGeminiKeys();
+      }
+    } catch (err) {
+      $("gemini-key-error").hidden = false;
+      $("gemini-key-error").textContent = err.message;
+    }
   });
 
   $("password-form").addEventListener("submit", async (event) => {

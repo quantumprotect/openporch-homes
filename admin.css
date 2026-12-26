@@ -151,6 +151,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   transition: background 0.18s var(--ease), transform 0.18s var(--ease), border-color 0.18s var(--ease);
 }
 .btn:hover { transform: translateY(-1px); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .btn-primary { background: var(--blue); color: #fff; }
 .btn-primary:hover { background: var(--blue-hover); }
 .btn-secondary { background: #fff; border-color: var(--border); }
@@ -188,6 +189,28 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .theme-swatch-default { background: linear-gradient(135deg, #F6EFE4 0 48%, #9E3F2C 48% 74%, #2F6F6A 74%); }
 .theme-swatch-christmas { background: linear-gradient(135deg, #F4EFE6 0 48%, #1F4D3A 48% 74%, #C4A15A 74%); }
+.gemini-key-list { display: grid; gap: 10px; margin: 0 0 16px; }
+.gemini-key-row {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 12px;
+  background: #fff;
+}
+.gemini-key-row.is-active { border-color: var(--emerald); box-shadow: 0 0 0 2px rgba(47, 111, 106, 0.12); }
+.gemini-key-head { display: flex; justify-content: space-between; gap: 10px; align-items: start; flex-wrap: wrap; }
+.gemini-key-meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.gemini-badge {
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.gemini-badge.active { background: rgba(47, 111, 106, 0.14); color: var(--emerald); }
+.gemini-badge.quota { background: #f8e4dc; color: var(--coral); }
+.gemini-key-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92rem; }
 @media (max-width: 720px) {
   .theme-choices { grid-template-columns: 1fr; }
 }

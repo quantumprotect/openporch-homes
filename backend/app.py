@@ -141,7 +141,7 @@ DEFAULT_SETTINGS = {
     "license_note": "Ask the office for current California DRE licensing details.",
     "hero_headline": "Find a California rental that feels like home.",
     "hero_subcopy": "Browse available homes, save favorites, apply online, and chat with an agent.",
-    "about_copy": "Openporch Homes helps renters find residential homes across California. Every listing is reviewed before it appears on this site.",
+    "about_copy": "Openporch Homes helps renters find residential homes across California. Browse available homes, save favorites, apply online, and chat with an agent.",
     "discord_webhook_url": "",
     "notify_visit": "1",
     "notify_house_view": "1",
@@ -414,6 +414,44 @@ def redact_secrets(text):
     return cleaned
 
 
+def mask_api_key(value):
+    key = str(value or "")
+    if len(key) >= 8:
+        return f"{key[:4]}…{key[-4:]}"
+    if len(key) >= 4:
+        return "••••" + key[-4:]
+    return "••••"
+
+
+def parse_env_gemini_keys(single="", multi=""):
+    ordered = []
+    seen = set()
+
+    def add(value):
+        item = str(value or "").strip()
+        if item and item not in seen:
+            seen.add(item)
+            ordered.append(item)
+
+    add(single)
+    for part in str(multi or "").split(","):
+        add(part)
+    return ordered
+
+
+def is_gemini_quota_error(status, body):
+    if status == 429:
+        return True
+    text = str(body or "").lower()
+    if "resource_exhausted" in text:
+        return True
+    if "quota" in text and any(token in text for token in ("exceed", "exhaust", "limit", "deplet")):
+        return True
+    if "rate limit" in text or "ratelimit" in text or "too many requests" in text:
+        return True
+    return False
+
+
 def summarize_upstream_error(body):
     text = redact_secrets(body)
     try:
@@ -657,6 +695,7 @@ def create_app(test_config=None):
         SECRET_KEY=os.environ.get("SECRET_KEY") or "",
         ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD") or "",
         GEMINI_API_KEY=os.environ.get("GEMINI_API_KEY") or "",
+        GEMINI_API_KEYS=os.environ.get("GEMINI_API_KEYS") or "",
         GEMINI_MODEL=os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite",
         GEMINI_FALLBACK_MODEL=os.environ.get("GEMINI_FALLBACK_MODEL") or "gemini-3.1-flash-lite",
         GEMINI_DAILY_CAP=int(os.environ.get("GEMINI_DAILY_CAP") or "200"),
@@ -804,6 +843,17 @@ def create_app(test_config=None):
                 day TEXT PRIMARY KEY,
                 calls INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS gemini_api_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                label TEXT,
+                api_key TEXT NOT NULL UNIQUE,
+                position INTEGER NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                quota_exhausted_at TEXT,
+                last_error TEXT,
+                last_used_at TEXT,
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS renters (
                 id TEXT PRIMARY KEY,
                 full_name TEXT NOT NULL,
@@ -876,6 +926,13 @@ def create_app(test_config=None):
                 "UPDATE settings SET value = ? WHERE key = 'office_address'",
                 (DEFAULT_OFFICE_ADDRESS,),
             )
+        about_row = conn.execute("SELECT value FROM settings WHERE key = 'about_copy'").fetchone()
+        old_about = "Openporch Homes helps renters find residential homes across California. Every listing is reviewed before it appears on this site."
+        if about_row and (about_row[0] or "") == old_about:
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'about_copy'",
+                (DEFAULT_SETTINGS["about_copy"],),
+            )
         columns = [item[1] for item in conn.execute("PRAGMA table_info(houses)").fetchall()]
         if "view_count" not in columns:
             conn.execute("ALTER TABLE houses ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0")
@@ -907,10 +964,79 @@ def create_app(test_config=None):
             """
         )
         ensure_schema(conn, utc_now())
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gemini_api_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                label TEXT,
+                api_key TEXT NOT NULL UNIQUE,
+                position INTEGER NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                quota_exhausted_at TEXT,
+                last_error TEXT,
+                last_used_at TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        seed_gemini_api_keys(conn)
         conn.commit()
         conn.close()
 
+    def collect_configured_gemini_keys():
+        return parse_env_gemini_keys(
+            app.config.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY") or "",
+            app.config.get("GEMINI_API_KEYS") or os.environ.get("GEMINI_API_KEYS") or "",
+        )
+
+    def seed_gemini_api_keys(conn):
+        existing = {row[0] for row in conn.execute("SELECT api_key FROM gemini_api_keys").fetchall()}
+        seeded_row = conn.execute(
+            "SELECT value FROM settings WHERE key = ?",
+            ("gemini_seeded_env_keys",),
+        ).fetchone()
+        try:
+            seeded = set(json.loads(seeded_row[0])) if seeded_row and seeded_row[0] else set()
+        except (TypeError, ValueError, json.JSONDecodeError):
+            seeded = set()
+        max_pos_row = conn.execute("SELECT COALESCE(MAX(position), -1) FROM gemini_api_keys").fetchone()
+        next_pos = int(max_pos_row[0]) + 1
+        now = utc_now()
+        had_rows = bool(existing)
+        inserted = 0
+        env_keys = collect_configured_gemini_keys()
+        for key in env_keys:
+            if key in existing:
+                seeded.add(key)
+                continue
+            if key in seeded:
+                continue
+            label = "Primary Key" if not had_rows and inserted == 0 else f"Key {next_pos + 1}"
+            conn.execute(
+                """
+                INSERT INTO gemini_api_keys (label, api_key, position, is_active, created_at)
+                VALUES (?, ?, ?, 0, ?)
+                """,
+                (label, key, next_pos, now),
+            )
+            existing.add(key)
+            seeded.add(key)
+            next_pos += 1
+            inserted += 1
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("gemini_seeded_env_keys", json.dumps(sorted(seeded))),
+        )
+        active = conn.execute("SELECT id FROM gemini_api_keys WHERE is_active = 1 LIMIT 1").fetchone()
+        if not active:
+            first = conn.execute(
+                "SELECT id FROM gemini_api_keys ORDER BY position ASC, id ASC LIMIT 1"
+            ).fetchone()
+            if first:
+                conn.execute("UPDATE gemini_api_keys SET is_active = 1 WHERE id = ?", (first[0],))
+
     init_db()
+    gemini_key_lock = threading.Lock()
 
     @app.errorhandler(413)
     def too_large(_exc):
@@ -1370,6 +1496,116 @@ def create_app(test_config=None):
             "image_status": reason,
         }
 
+    def redact_gemini_secrets(text):
+        cleaned = redact_secrets(text)
+        try:
+            rows = db().execute("SELECT api_key FROM gemini_api_keys").fetchall()
+        except sqlite3.Error:
+            rows = []
+        extras = collect_configured_gemini_keys()
+        secrets_found = [row["api_key"] for row in rows] + extras
+        for secret in secrets_found:
+            if secret and secret in cleaned:
+                cleaned = cleaned.replace(secret, mask_api_key(secret))
+        return cleaned
+
+    def gemini_key_public(row):
+        return {
+            "id": row["id"],
+            "label": row["label"] or "",
+            "masked_key": mask_api_key(row["api_key"]),
+            "position": row["position"],
+            "is_active": bool(row["is_active"]),
+            "quota_exhausted_at": row["quota_exhausted_at"],
+            "last_error": row["last_error"],
+            "last_used_at": row["last_used_at"],
+            "created_at": row["created_at"],
+        }
+
+    def list_gemini_key_rows():
+        seed_gemini_api_keys(db())
+        db().commit()
+        return db().execute(
+            "SELECT * FROM gemini_api_keys ORDER BY position ASC, id ASC"
+        ).fetchall()
+
+    def list_gemini_keys_public():
+        return [gemini_key_public(row) for row in list_gemini_key_rows()]
+
+    def gemini_keys_configured():
+        if list_gemini_key_rows():
+            return True
+        return bool(collect_configured_gemini_keys())
+
+    def get_active_gemini_key_row():
+        rows = list_gemini_key_rows()
+        if not rows:
+            return None
+        for row in rows:
+            if row["is_active"]:
+                return row
+        first = rows[0]
+        db().execute("UPDATE gemini_api_keys SET is_active = 0")
+        db().execute("UPDATE gemini_api_keys SET is_active = 1 WHERE id = ?", (first["id"],))
+        db().commit()
+        return db().execute("SELECT * FROM gemini_api_keys WHERE id = ?", (first["id"],)).fetchone()
+
+    def set_active_gemini_key(key_id, clear_quota=False):
+        row = db().execute("SELECT * FROM gemini_api_keys WHERE id = ?", (key_id,)).fetchone()
+        if not row:
+            return None
+        db().execute("UPDATE gemini_api_keys SET is_active = 0")
+        if clear_quota:
+            db().execute(
+                "UPDATE gemini_api_keys SET is_active = 1, quota_exhausted_at = NULL, last_error = NULL WHERE id = ?",
+                (key_id,),
+            )
+        else:
+            db().execute("UPDATE gemini_api_keys SET is_active = 1 WHERE id = ?", (key_id,))
+        db().commit()
+        return db().execute("SELECT * FROM gemini_api_keys WHERE id = ?", (key_id,)).fetchone()
+
+    def mark_gemini_key_used(key_id):
+        db().execute(
+            "UPDATE gemini_api_keys SET last_used_at = ? WHERE id = ?",
+            (utc_now(), key_id),
+        )
+        db().commit()
+
+    def mark_gemini_key_quota(key_id, error_summary):
+        db().execute(
+            """
+            UPDATE gemini_api_keys
+            SET quota_exhausted_at = ?, last_error = ?
+            WHERE id = ?
+            """,
+            (utc_now(), redact_gemini_secrets(error_summary)[:240], key_id),
+        )
+        db().commit()
+
+    def next_gemini_key_after(current_id, tried_ids):
+        rows = list_gemini_key_rows()
+        if not rows:
+            return None
+        ids = [row["id"] for row in rows]
+        try:
+            start = ids.index(current_id)
+        except ValueError:
+            start = -1
+        for offset in range(1, len(rows) + 1):
+            candidate = rows[(start + offset) % len(rows)]
+            if candidate["id"] not in tried_ids:
+                return candidate
+        return None
+
+    def compact_gemini_key_positions():
+        rows = db().execute(
+            "SELECT id FROM gemini_api_keys ORDER BY position ASC, id ASC"
+        ).fetchall()
+        for index, row in enumerate(rows):
+            db().execute("UPDATE gemini_api_keys SET position = ? WHERE id = ?", (index, row["id"]))
+        db().commit()
+
     def gemini_day():
         return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
@@ -1438,8 +1674,11 @@ def create_app(test_config=None):
             LOG.warning("gemini response finished with MAX_TOKENS; attempting to parse truncated text")
         return text
 
-    def gemini_request(model, prompt, use_search):
-        api_key = app.config["GEMINI_API_KEY"] or os.environ.get("GEMINI_API_KEY") or ""
+    def gemini_request(model, prompt, use_search, api_key=None):
+        api_key = (api_key or "").strip()
+        if not api_key:
+            active = get_active_gemini_key_row()
+            api_key = (active["api_key"] if active else "") or ""
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY is not configured.")
         url = (
@@ -1477,16 +1716,14 @@ def create_app(test_config=None):
                 "gemini HTTP error model=%s status=%s body=%s",
                 model,
                 exc.code,
-                summarize_upstream_error(err_body),
+                redact_gemini_secrets(summarize_upstream_error(err_body)),
             )
             return None, {"status": exc.code, "body": err_body}
         except (URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-            LOG.warning("gemini transport error model=%s error=%s", model, redact_secrets(exc))
+            LOG.warning("gemini transport error model=%s error=%s", model, redact_gemini_secrets(exc))
             return None, {"status": 0, "body": str(exc)}
 
-    def gemini_lookup_text(prompt):
-        if gemini_calls_today() >= int(app.config["GEMINI_DAILY_CAP"]):
-            raise RuntimeError("Daily Gemini lookup cap reached. Try again tomorrow.")
+    def gemini_lookup_with_key(prompt, api_key):
         primary = app.config["GEMINI_MODEL"]
         fallback = app.config["GEMINI_FALLBACK_MODEL"]
         models = [primary, fallback, primary, fallback]
@@ -1496,19 +1733,33 @@ def create_app(test_config=None):
             pace()
             model = models[attempt]
             bump_gemini_usage()
-            payload, error = gemini_request(model, prompt, use_search=True)
+            payload, error = gemini_request(model, prompt, use_search=True, api_key=api_key)
+            if error and is_gemini_quota_error(error.get("status"), error.get("body")):
+                return None, {
+                    "quota": True,
+                    "status": error.get("status"),
+                    "error": redact_gemini_secrets(summarize_upstream_error(error.get("body") or last_error)),
+                }
             if error and error.get("status") == 400:
                 LOG.info("gemini search grounding rejected for model=%s; retrying without tools", model)
-                payload, error = gemini_request(model, prompt, use_search=False)
+                payload, error = gemini_request(model, prompt, use_search=False, api_key=api_key)
+                if error and is_gemini_quota_error(error.get("status"), error.get("body")):
+                    return None, {
+                        "quota": True,
+                        "status": error.get("status"),
+                        "error": redact_gemini_secrets(summarize_upstream_error(error.get("body") or last_error)),
+                    }
             if payload:
                 try:
-                    return extract_gemini_text(payload)
+                    return extract_gemini_text(payload), None
                 except (ValueError, json.JSONDecodeError, KeyError) as exc:
                     last_error = str(exc)
                     LOG.warning("gemini parse/extract failed model=%s attempt=%s error=%s", model, attempt + 1, last_error)
             else:
                 last_status = (error or {}).get("status")
-                last_error = summarize_upstream_error((error or {}).get("body") or last_error)
+                last_error = redact_gemini_secrets(
+                    summarize_upstream_error((error or {}).get("body") or last_error)
+                )
                 LOG.warning(
                     "gemini lookup attempt failed model=%s attempt=%s status=%s error=%s",
                     model,
@@ -1519,10 +1770,52 @@ def create_app(test_config=None):
             if attempt < 3 and not app.config.get("TESTING"):
                 time.sleep(GEMINI_BACKOFF[attempt])
         if last_status in {401, 403}:
-            raise RuntimeError(
-                "Gemini rejected the API key. Check GEMINI_API_KEY on the server and retry."
-            )
-        raise RuntimeError(last_error)
+            return None, {
+                "quota": False,
+                "status": last_status,
+                "error": "Gemini rejected the API key. Check GEMINI_API_KEY on the server and retry.",
+            }
+        return None, {"quota": False, "status": last_status, "error": last_error}
+
+    def gemini_lookup_text(prompt):
+        if gemini_calls_today() >= int(app.config["GEMINI_DAILY_CAP"]):
+            raise RuntimeError("Daily Gemini lookup cap reached. Try again tomorrow.")
+        tried_ids = set()
+        quota_failures = 0
+        configured = list_gemini_key_rows()
+        if not configured:
+            raise RuntimeError("GEMINI_API_KEY is not configured.")
+        while True:
+            with gemini_key_lock:
+                active = get_active_gemini_key_row()
+                if not active:
+                    raise RuntimeError("GEMINI_API_KEY is not configured.")
+                if active["id"] in tried_ids:
+                    nxt = next_gemini_key_after(active["id"], tried_ids)
+                    if not nxt:
+                        break
+                    active = set_active_gemini_key(nxt["id"], clear_quota=False)
+                key_id = active["id"]
+                api_key = active["api_key"]
+            text, failure = gemini_lookup_with_key(prompt, api_key)
+            if text:
+                mark_gemini_key_used(key_id)
+                return text
+            tried_ids.add(key_id)
+            if failure and failure.get("quota"):
+                quota_failures += 1
+                mark_gemini_key_quota(key_id, failure.get("error") or "Gemini quota exhausted.")
+                LOG.warning("gemini quota exhausted key_id=%s; advancing sticky fallback", key_id)
+                with gemini_key_lock:
+                    nxt = next_gemini_key_after(key_id, tried_ids)
+                    if not nxt:
+                        break
+                    set_active_gemini_key(nxt["id"], clear_quota=False)
+                continue
+            raise RuntimeError((failure or {}).get("error") or "Gemini lookup failed.")
+        if quota_failures and quota_failures >= len(tried_ids) and len(tried_ids) >= len(configured):
+            raise RuntimeError("All configured Gemini API keys reached their quota limit.")
+        raise RuntimeError("All configured Gemini API keys reached their quota limit.")
 
     def lookup_prompt(address):
         return house_info_prompt([address])
@@ -2156,9 +2449,105 @@ def create_app(test_config=None):
                 "unread_chats": unread,
                 "gemini_calls_today": gemini_calls_today(),
                 "gemini_daily_cap": app.config["GEMINI_DAILY_CAP"],
-                "gemini_configured": bool(app.config["GEMINI_API_KEY"] or os.environ.get("GEMINI_API_KEY")),
+                "gemini_configured": gemini_keys_configured(),
             }
         )
+
+    @app.get("/api/admin/gemini-keys")
+    @require_admin
+    def admin_list_gemini_keys():
+        return jsonify({"ok": True, "keys": list_gemini_keys_public()})
+
+    @app.post("/api/admin/gemini-keys")
+    @require_admin
+    def admin_add_gemini_key():
+        payload = request.get_json(silent=True) or {}
+        api_key = as_text(payload.get("api_key")).strip()
+        label = as_text(payload.get("label")).strip()
+        set_active = payload.get("set_active") in {True, 1, "1", "true", "on", "yes"}
+        if not api_key:
+            return json_error("Enter a Gemini API key.")
+        existing = db().execute("SELECT id FROM gemini_api_keys WHERE api_key = ?", (api_key,)).fetchone()
+        if existing:
+            return json_error("That Gemini API key is already configured.")
+        rows = list_gemini_key_rows()
+        next_pos = (max((row["position"] for row in rows), default=-1) + 1)
+        now = utc_now()
+        try:
+            cur = db().execute(
+                """
+                INSERT INTO gemini_api_keys (label, api_key, position, is_active, created_at)
+                VALUES (?, ?, ?, 0, ?)
+                """,
+                (label, api_key, next_pos, now),
+            )
+            db().commit()
+        except sqlite3.IntegrityError:
+            return json_error("That Gemini API key is already configured.")
+        key_id = cur.lastrowid
+        if set_active or not rows:
+            set_active_gemini_key(key_id, clear_quota=True)
+        LOG.info("admin added gemini key id=%s label=%s", key_id, label or "")
+        created = db().execute("SELECT * FROM gemini_api_keys WHERE id = ?", (key_id,)).fetchone()
+        return jsonify({"ok": True, "key": gemini_key_public(created), "keys": list_gemini_keys_public()}), 201
+
+    @app.put("/api/admin/gemini-keys/reorder")
+    @app.patch("/api/admin/gemini-keys/reorder")
+    @require_admin
+    def admin_reorder_gemini_keys():
+        payload = request.get_json(silent=True) or {}
+        ids = payload.get("ids") if isinstance(payload.get("ids"), list) else payload.get("order")
+        if not isinstance(ids, list) or not ids:
+            return json_error("Provide the full key order as ids.")
+        try:
+            ordered_ids = [int(item) for item in ids]
+        except (TypeError, ValueError):
+            return json_error("Key order must be a list of ids.")
+        rows = list_gemini_key_rows()
+        existing_ids = [row["id"] for row in rows]
+        if sorted(ordered_ids) != sorted(existing_ids) or len(ordered_ids) != len(set(ordered_ids)):
+            return json_error("Key order must include every configured key exactly once.")
+        for index, key_id in enumerate(ordered_ids):
+            db().execute("UPDATE gemini_api_keys SET position = ? WHERE id = ?", (index, key_id))
+        db().commit()
+        LOG.info("admin reordered gemini keys count=%s", len(ordered_ids))
+        return jsonify({"ok": True, "keys": list_gemini_keys_public()})
+
+    @app.put("/api/admin/gemini-keys/<int:key_id>/activate")
+    @app.patch("/api/admin/gemini-keys/<int:key_id>/activate")
+    @require_admin
+    def admin_activate_gemini_key(key_id):
+        payload = request.get_json(silent=True) or {}
+        clear_quota = payload.get("clear_quota")
+        if clear_quota is None:
+            clear_quota = True
+        else:
+            clear_quota = clear_quota in {True, 1, "1", "true", "on", "yes"}
+        row = set_active_gemini_key(key_id, clear_quota=clear_quota)
+        if not row:
+            return json_error("Gemini API key not found.", 404)
+        LOG.info("admin activated gemini key id=%s", key_id)
+        return jsonify({"ok": True, "key": gemini_key_public(row), "keys": list_gemini_keys_public()})
+
+    @app.delete("/api/admin/gemini-keys/<int:key_id>")
+    @require_admin
+    def admin_delete_gemini_key(key_id):
+        row = db().execute("SELECT * FROM gemini_api_keys WHERE id = ?", (key_id,)).fetchone()
+        if not row:
+            return json_error("Gemini API key not found.", 404)
+        was_active = bool(row["is_active"])
+        position = row["position"]
+        db().execute("DELETE FROM gemini_api_keys WHERE id = ?", (key_id,))
+        db().commit()
+        remaining = db().execute(
+            "SELECT * FROM gemini_api_keys ORDER BY position ASC, id ASC"
+        ).fetchall()
+        compact_gemini_key_positions()
+        if was_active and remaining:
+            nxt = next((item for item in remaining if item["position"] > position), remaining[0])
+            set_active_gemini_key(nxt["id"], clear_quota=False)
+        LOG.info("admin deleted gemini key id=%s", key_id)
+        return jsonify({"ok": True, "keys": list_gemini_keys_public()})
 
     @app.post("/api/admin/lookup")
     @require_admin

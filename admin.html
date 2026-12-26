@@ -249,6 +249,22 @@
           <p class="ok" id="settings-status" hidden>Settings saved.</p>
         </form>
 
+        <section class="card" id="gemini-keys-card">
+          <h3>Gemini API Keys &amp; Quota Fallback</h3>
+          <p class="lead">Lookups keep using the active key until it reaches its quota limit, then automatically switch to the next key and stay on it.</p>
+          <div class="gemini-key-list" id="gemini-key-list"><p class="muted">Loading Gemini API keys…</p></div>
+          <form id="gemini-key-form">
+            <div class="editor">
+              <label class="field"><span>Gemini API key</span><input id="gemini-key-value" name="api_key" type="password" autocomplete="off" required placeholder="Paste a Gemini API key"></label>
+              <label class="field"><span>Label (optional)</span><input id="gemini-key-label" name="label" maxlength="80" placeholder="Primary Key"></label>
+            </div>
+            <label class="choice"><input type="checkbox" id="gemini-key-set-active" name="set_active"> Set as active key</label>
+            <button class="btn btn-primary" type="submit">Add Gemini API key</button>
+            <p class="ok" id="gemini-key-status" hidden></p>
+            <p class="err" id="gemini-key-error" hidden></p>
+          </form>
+        </section>
+
         <form class="card" id="theme-form">
           <h3>Website Theme</h3>
           <p class="lead">Switch the public site between the default Openporch look and a calm Christmas theme. Visitors see the change immediately, and you can return to Default at any time.</p>

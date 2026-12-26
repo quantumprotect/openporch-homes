@@ -24,8 +24,8 @@
   "why": [
     {
       "image": "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80",
-      "title": "Reviewed before they appear",
-      "copy": "Every public home is checked in the admin dashboard before renters can see it."
+      "title": "Homes you can trust",
+      "copy": "Every home on this site is checked for clear photos, rent, and details so you can browse with confidence."
     },
     {
       "image": "https://images.unsplash.com/photo-1493809842364-78817add7ffb?auto=format&fit=crop&w=1200&q=80",
@@ -35,7 +35,7 @@
     {
       "image": "https://images.unsplash.com/photo-1501594907352-04cda38ebc29?auto=format&fit=crop&w=1200&q=80",
       "title": "California neighborhoods",
-      "copy": "Explore Los Angeles, the Bay Area, San Diego, and more, then filter live listings by area."
+      "copy": "Explore Los Angeles, the Bay Area, San Diego, and more, then filter available homes by area."
     }
   ],
   "areas": [

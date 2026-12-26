@@ -393,12 +393,12 @@
       const area = AREAS.find((item) => item.id === state.filters.area);
       $("empty-title").textContent = state.houses.length
         ? "No homes match those filters yet"
-        : "No live listings are published yet";
+        : "No homes are available yet";
       $("empty-copy").textContent = state.houses.length
         ? (area
-          ? ("No published homes in " + area.name + " match these filters. Try another area or a wider search.")
-          : "Try a wider search, or check back after new listings are published.")
-        : "Reviewed rentals will appear here once they are published. Area photos are for browsing California neighborhoods, not available homes.";
+          ? ("No homes in " + area.name + " match these filters. Try another area or a wider search.")
+          : "Try a wider search, or chat with an agent for help finding a home.")
+        : "New homes will show up here with photos, rent, and neighborhood details. Chat with an agent if you would like help finding a place.";
     }
     grid.innerHTML = list.map(listingCard).join("");
     renderAllPhoneReveals();
@@ -618,7 +618,7 @@
     $("featured-row").hidden = featuredList.length === 0;
     $("featured-lead").textContent = showcaseModeOn() && featuredHouses().length
       ? "Top viewed homes near you, rotating every 10 seconds."
-      : "Live rentals appear here after they are reviewed and published.";
+      : "A few homes worth a closer look, with rent, photos, and neighborhood details.";
     $("featured-row").classList.toggle("is-rotating", showcaseModeOn());
     $("featured-row").innerHTML = featuredList.map((house) => `
       <button class="feature-card" type="button" data-id="${house.id}">
@@ -673,8 +673,8 @@
       <button class="hood-card" type="button" data-area="${area.id}">
         <div class="pad">
           <h3>${escapeHtml(area.name)}</h3>
-          <p>${area.count} live listing${area.count === 1 ? "" : "s"}</p>
-          <p>${area.median_rent != null ? ("Median rent " + money(area.median_rent)) : "No published rent yet"}</p>
+          <p>${area.count} home${area.count === 1 ? "" : "s"} available</p>
+          <p>${area.median_rent != null ? ("Median rent " + money(area.median_rent)) : "Typical rent coming soon"}</p>
         </div>
       </button>`).join("");
 
@@ -683,9 +683,9 @@
     const pets = state.houses.filter((house) => house.pet_friendly).length;
     const tours = state.houses.filter((house) => house.has_virtual_tour).length;
     $("market-grid").innerHTML = `
-      <article class="market-card"><h3>Live homes</h3><strong>${state.houses.length}</strong><p>Published rentals currently on this site.</p></article>
-      <article class="market-card"><h3>Median rent</h3><strong>${median != null ? money(median) : "—"}</strong><p>${median != null ? "From the live homes currently shown." : "Appears after listings are published."}</p></article>
-      <article class="market-card"><h3>Pet-friendly</h3><strong>${pets}</strong><p>Live homes that welcome pets or will consider them.</p></article>
+      <article class="market-card"><h3>Available homes</h3><strong>${state.houses.length}</strong><p>Homes currently available on this site.</p></article>
+      <article class="market-card"><h3>Median rent</h3><strong>${median != null ? money(median) : "—"}</strong><p>${median != null ? "From the homes currently shown." : "Typical rent will appear once homes are listed."}</p></article>
+      <article class="market-card"><h3>Pet-friendly</h3><strong>${pets}</strong><p>Homes that welcome pets or will consider them.</p></article>
       <article class="market-card"><h3>Tours available</h3><strong>${tours}</strong><p>Ask an agent to schedule a visit or walkthrough.</p></article>`;
     bindImages(document);
   }
@@ -797,7 +797,7 @@
   function renderDetail() {
     const house = state.detail;
     if (!house) return;
-    const photos = house.photos && house.photos.length ? house.photos : (house.cover_url ? [{ url: house.cover_url }] : [{ url: FALLBACK_PHOTO }]);
+    const photos = house.photos && house.photos.length ? house.photos : (house.cover_url ? [{ url: house.cover_url }] : []);
     const current = photos[state.photoIndex];
     const embed = tourEmbed(house.virtual_tour_url);
     $("detail-content").innerHTML = `
@@ -1075,7 +1075,7 @@
       startShowcaseRotation();
     } catch (_err) {
       $("status").hidden = false;
-      $("status").textContent = "Live listings could not be loaded. Check that the Openporch Homes API is running.";
+      $("status").textContent = "Homes could not be loaded right now. Please try again in a moment, or chat with an agent.";
       applyCatalog([], []);
       await loadApplicationForm();
     }

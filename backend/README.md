@@ -8,6 +8,7 @@ Flask + SQLite backend for the Openporch Homes GitHub Pages frontend. Uses Flask
 cd backend
 cp .env.example .env
 # set ADMIN_PASSWORD, SECRET_KEY, and GEMINI_API_KEY in .env
+# optional: GEMINI_API_KEYS as a comma-separated fallback list
 # optional: DISCORD_WEBHOOK_URL, RESEND_API_KEY or BREVO_API_KEY or SMTP_*
 python3 -m pip install -r requirements.txt
 python3 app.py
@@ -61,7 +62,8 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - New public endpoints: `/api/areas`, `/api/geo`, `/api/houses/showcase`.
 - New admin endpoints: `/api/admin/houses/bulk-approve`, `/api/admin/houses/bulk-status`, `/api/admin/ai-prompt`, `/api/admin/import`.
 - `/api/admin/ai-prompt` now returns the California rental `.txt` report prompt. `/api/admin/import` accepts pasted JSON, a pasted `.txt` report, or a `.txt` file upload, and can send houses to pending review or the unlisted house list.
-- Gemini lookup now requests that same `.txt` report, skips thought parts, and allows a larger output budget. Keep `GEMINI_API_KEY` set. Optional: `GEMINI_TIMEOUT_SECONDS` (default 120), `GEMINI_MAX_OUTPUT_TOKENS` (default 16384), `LOG_LEVEL`.
+- Gemini lookup now requests that same `.txt` report, skips thought parts, and allows a larger output budget. Keep `GEMINI_API_KEY` set. Optional: `GEMINI_API_KEYS` (comma-separated fallback keys), `GEMINI_TIMEOUT_SECONDS` (default 120), `GEMINI_MAX_OUTPUT_TOKENS` (default 16384), `LOG_LEVEL`.
+- Existing SQLite databases gain a `gemini_api_keys` table automatically on startup. `GEMINI_API_KEY` and `GEMINI_API_KEYS` are seeded into that table if they are not already stored. Lookups keep using the active key until it hits quota or HTTP 429, then switch to the next key and stay on it. Admin → Site & Contact Settings can add, mask, reorder, activate, and delete keys. Full keys are never returned by the API.
 - Restart gunicorn with `--timeout 120` (or higher) so grounded lookups are not killed by the default 30-second worker timeout. If nginx or Caddy sits in front, raise `proxy_read_timeout` to match.
 - If nginx or Caddy sits in front of gunicorn, forward `CF-Connecting-IP` or `X-Forwarded-For` so visitor location lookup can see the real client IP.
 - Existing SQLite databases gain a `view_count` column automatically on startup.
