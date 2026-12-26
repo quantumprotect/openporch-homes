@@ -17,6 +17,10 @@ python3 -m http.server 8000
 
 On localhost, `config.js` points the site at `http://127.0.0.1:5010`. For production, set `API_BASE` to the deployed API host.
 
+House and neighborhood photography in `site-design.json` is for site design only. Live rental listings come from the Flask API after an admin publishes them. If no live homes match an area or filter, the homepage shows a warm empty state.
+
+The public homepage no longer links to Admin. Open `admin.html` directly. The rental application form opens from the homepage CTA instead of sitting expanded on the page.
+
 ## Backend
 
 See `backend/README.md` for VPS (gunicorn) and PythonAnywhere instructions.

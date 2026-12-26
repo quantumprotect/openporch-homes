@@ -78,9 +78,13 @@
     const photos = house.photos || [];
     return `<article class="item" data-house="${house.id}">
       <div class="item-head">
+        <label class="choice select-house">
+          <input type="checkbox" data-select="${house.id}" data-select-group="${pending ? "pending" : "houses"}">
+        </label>
         <div>
           <strong>${escapeHtml(house.title || house.address || "Untitled house")}</strong>
           <div class="muted">${escapeHtml([house.address, house.city, house.status].filter(Boolean).join(" · "))}</div>
+          <div class="view-count">${Number(house.view_count || 0)} view${Number(house.view_count || 0) === 1 ? "" : "s"}</div>
         </div>
         ${photos[0] ? `<img class="thumb" src="${photoUrl(photos[0].url)}" alt="">` : ""}
       </div>
@@ -225,6 +229,18 @@
     $("signup-mode-form").querySelectorAll('input[name="signup_verification_mode"]').forEach((input) => {
       input.checked = input.value === mode;
     });
+    const showcase = settings.homepage_showcase_mode === "rotate_top_viewed" ? "rotate_top_viewed" : "standard";
+    $("showcase-form").querySelectorAll('input[name="homepage_showcase_mode"]').forEach((input) => {
+      input.checked = input.value === showcase;
+    });
+  }
+
+  function selectedIds(group) {
+    return [...document.querySelectorAll(`[data-select-group="${group}"]:checked`)].map((input) => input.getAttribute("data-select"));
+  }
+
+  function setSelectAll(group, checked) {
+    document.querySelectorAll(`[data-select-group="${group}"]`).forEach((input) => { input.checked = checked; });
   }
 
   async function saveHouse(form) {
@@ -287,6 +303,90 @@
     } catch (err) {
       $("batch-status").textContent = err.message;
     }
+  });
+
+  $("prompt-mode-single").addEventListener("click", () => {
+    $("prompt-mode-single").setAttribute("aria-pressed", "true");
+    $("prompt-mode-multi").setAttribute("aria-pressed", "false");
+    $("prompt-addresses").placeholder = "123 Main St, Oakland, CA";
+  });
+  $("prompt-mode-multi").addEventListener("click", () => {
+    $("prompt-mode-single").setAttribute("aria-pressed", "false");
+    $("prompt-mode-multi").setAttribute("aria-pressed", "true");
+    $("prompt-addresses").placeholder = "123 Main St, Oakland, CA\n88 Willow St, San Jose, CA";
+  });
+  $("prompt-generate").addEventListener("click", async () => {
+    const addresses = $("prompt-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
+    $("import-status").textContent = "Generating prompt…";
+    try {
+      const data = await api("/api/admin/ai-prompt", { method: "POST", body: JSON.stringify({ addresses }) });
+      $("prompt-output").value = data.prompt || "";
+      $("import-status").textContent = data.mode === "multiple" ? "Multiple-house prompt ready." : "Single-house prompt ready.";
+    } catch (err) {
+      $("import-status").textContent = err.message;
+    }
+  });
+  $("prompt-copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("prompt-output").value);
+      $("import-status").textContent = "Prompt copied.";
+    } catch (_err) {
+      $("prompt-output").select();
+      $("import-status").textContent = "Select and copy the prompt.";
+    }
+  });
+  $("import-houses").addEventListener("click", async () => {
+    $("import-status").textContent = "Importing…";
+    try {
+      const data = await api("/api/admin/import", { method: "POST", body: JSON.stringify({ text: $("import-json").value }) });
+      $("import-status").textContent = data.count + " house" + (data.count === 1 ? "" : "s") + " imported to pending review.";
+      await refreshStats();
+    } catch (err) {
+      $("import-status").textContent = err.message;
+    }
+  });
+
+  $("pending-select-all").addEventListener("change", () => setSelectAll("pending", $("pending-select-all").checked));
+  $("houses-select-all").addEventListener("change", () => setSelectAll("houses", $("houses-select-all").checked));
+  $("pending-bulk-approve").addEventListener("click", async () => {
+    const ids = selectedIds("pending");
+    if (!ids.length) return alert("Select at least one pending house.");
+    try {
+      await api("/api/admin/houses/bulk-approve", { method: "POST", body: JSON.stringify({ ids, publish: false }) });
+      $("pending-select-all").checked = false;
+      loadPending();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+  $("pending-bulk-publish").addEventListener("click", async () => {
+    const ids = selectedIds("pending");
+    if (!ids.length) return alert("Select at least one pending house.");
+    try {
+      await api("/api/admin/houses/bulk-approve", { method: "POST", body: JSON.stringify({ ids, publish: true }) });
+      $("pending-select-all").checked = false;
+      loadPending();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+  $("houses-bulk-list").addEventListener("click", async () => {
+    const ids = selectedIds("houses");
+    if (!ids.length) return alert("Select at least one house.");
+    try {
+      await api("/api/admin/houses/bulk-status", { method: "POST", body: JSON.stringify({ ids, status: "public" }) });
+      $("houses-select-all").checked = false;
+      loadHouses();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  $("showcase-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const mode = new FormData(event.target).get("homepage_showcase_mode");
+    await api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ homepage_showcase_mode: mode }) });
+    $("showcase-status").hidden = false;
   });
 
   $("manual-form").addEventListener("submit", async (event) => {

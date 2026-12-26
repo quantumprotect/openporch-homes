@@ -67,6 +67,23 @@
             <p class="muted" id="batch-status"></p>
           </form>
         </div>
+        <div class="card" id="prompt-card">
+          <h3>AI house-info prompt</h3>
+          <p class="lead">Generate a prompt for any AI, then paste the JSON back to import one house or many.</p>
+          <div class="row">
+            <button class="chip" type="button" id="prompt-mode-single" aria-pressed="true">Single house</button>
+            <button class="chip" type="button" id="prompt-mode-multi" aria-pressed="false">Multiple houses</button>
+          </div>
+          <label class="field"><span>Address or addresses</span><textarea id="prompt-addresses" placeholder="123 Main St, Oakland, CA"></textarea></label>
+          <div class="row">
+            <button class="btn btn-primary" type="button" id="prompt-generate">Generate prompt</button>
+            <button class="btn btn-secondary" type="button" id="prompt-copy">Copy prompt</button>
+          </div>
+          <label class="field"><span>Prompt</span><textarea id="prompt-output" readonly></textarea></label>
+          <label class="field"><span>Paste AI JSON</span><textarea id="import-json" placeholder='{"title":"..."} or [{"title":"..."}]'></textarea></label>
+          <button class="btn btn-secondary" type="button" id="import-houses">Import pasted houses</button>
+          <p class="muted" id="import-status"></p>
+        </div>
         <form class="card" id="manual-form">
           <h3>Manual add</h3>
           <div class="editor">
@@ -85,6 +102,11 @@
       <section class="panel" id="panel-pending" hidden>
         <h2>Pending review</h2>
         <p class="lead">Inspect every field and photo before a house can appear on the public site.</p>
+        <div class="toolbar bulk-bar">
+          <label class="choice"><input type="checkbox" id="pending-select-all"> Select all</label>
+          <button class="btn btn-primary" type="button" id="pending-bulk-approve">Approve selected into house list</button>
+          <button class="btn btn-secondary" type="button" id="pending-bulk-publish">Approve & list selected</button>
+        </div>
         <div class="house-list" id="pending-list"></div>
       </section>
 
@@ -98,6 +120,10 @@
             <option value="public">Public</option>
             <option value="delisted">Unlisted</option>
           </select>
+        </div>
+        <div class="toolbar bulk-bar">
+          <label class="choice"><input type="checkbox" id="houses-select-all"> Select all</label>
+          <button class="btn btn-primary" type="button" id="houses-bulk-list">List selected publicly</button>
         </div>
         <div class="house-list" id="houses-list"></div>
       </section>
@@ -160,6 +186,15 @@
           </div>
           <button class="btn btn-primary" type="submit">Save settings</button>
           <p class="ok" id="settings-status" hidden>Settings saved.</p>
+        </form>
+
+        <form class="card" id="showcase-form">
+          <h3>Homepage showcase</h3>
+          <p class="lead">Choose how featured homes are selected on the public homepage.</p>
+          <label class="choice"><input type="radio" name="homepage_showcase_mode" value="standard" checked> Standard featured homes</label>
+          <label class="choice"><input type="radio" name="homepage_showcase_mode" value="rotate_top_viewed"> Rotate top-viewed homes every 10 seconds, prioritizing the visitor’s location</label>
+          <button class="btn btn-primary" type="submit">Save showcase mode</button>
+          <p class="ok" id="showcase-status" hidden>Showcase mode saved.</p>
         </form>
 
         <form class="card" id="discord-form">

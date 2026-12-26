@@ -15,6 +15,8 @@ python3 app.py
 
 The API listens on `http://127.0.0.1:5010` by default. Point the frontend `config.js` at that host while developing.
 
+Public listings come only from houses an admin publishes. `/api/areas` returns California area metadata and live listing counts; it does not create inventory.
+
 SQLite lives in `DATA_DIR` (default `backend/data/pcr.db`). Uploaded photos live in `UPLOAD_DIR` (default `backend/uploads/`). Both paths are gitignored.
 
 ## Tests
@@ -53,3 +55,8 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - Keep `SECRET_KEY` stable so existing admin tokens remain valid until they expire.
 - Update `CORS_ORIGINS` to the GitHub Pages origin.
 - Update `config.js` if the API host changes.
+- After pulling this update, restart gunicorn so the new endpoints and `view_count` column migration run. Keep `backend/site_design.json` with the backend. No sample listings are seeded.
+- New public endpoints: `/api/areas`, `/api/geo`, `/api/houses/showcase`.
+- New admin endpoints: `/api/admin/houses/bulk-approve`, `/api/admin/houses/bulk-status`, `/api/admin/ai-prompt`, `/api/admin/import`.
+- If nginx or Caddy sits in front of gunicorn, forward `CF-Connecting-IP` or `X-Forwarded-For` so visitor location lookup can see the real client IP.
+- Existing SQLite databases gain a `view_count` column automatically on startup.

@@ -1,0 +1,99 @@
+{
+  "hero_image": "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1800&q=80",
+  "empty_image": "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1400&q=80",
+  "lifestyle": [
+    {
+      "id": "search",
+      "image": "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80",
+      "title": "Search California",
+      "copy": "Filter by area, rent, beds, baths, and home type until the list feels right."
+    },
+    {
+      "id": "save",
+      "image": "https://images.unsplash.com/photo-1600210491892-03d54c0aaf87?auto=format&fit=crop&w=1200&q=80",
+      "title": "Save and compare",
+      "copy": "Heart the homes you like. Saved listings stay on this device so you can come back later."
+    },
+    {
+      "id": "apply",
+      "image": "https://images.unsplash.com/photo-1484154218962-a197022b5858?auto=format&fit=crop&w=1200&q=80",
+      "title": "Apply or chat",
+      "copy": "Send a rental application or message an agent. We never ask for a Social Security number on this site."
+    }
+  ],
+  "why": [
+    {
+      "image": "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80",
+      "title": "Reviewed before they appear",
+      "copy": "Every public home is checked in the admin dashboard before renters can see it."
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1493809842364-78817add7ffb?auto=format&fit=crop&w=1200&q=80",
+      "title": "Warm, simple browsing",
+      "copy": "Search, save favorites, apply, and chat without a crowded marketplace layout."
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1501594907352-04cda38ebc29?auto=format&fit=crop&w=1200&q=80",
+      "title": "California neighborhoods",
+      "copy": "Explore Los Angeles, the Bay Area, San Diego, and more, then filter live listings by area."
+    }
+  ],
+  "areas": [
+    {
+      "id": "los-angeles",
+      "name": "Los Angeles",
+      "blurb": "Neighborhood streets, canyon light, and courtyard apartments.",
+      "image": "https://images.unsplash.com/photo-1534190760961-74e8c1c5c3da?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Los Angeles", "Pasadena", "Santa Monica", "Long Beach"]
+    },
+    {
+      "id": "bay-area",
+      "name": "San Francisco / Bay Area",
+      "blurb": "Hill homes, Victorians, and walkable city blocks.",
+      "image": "https://images.unsplash.com/photo-1501594907352-04cda38ebc29?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["San Francisco", "Oakland", "Berkeley"]
+    },
+    {
+      "id": "san-diego",
+      "name": "San Diego",
+      "blurb": "Coastal air, bungalows, and sunny patio living.",
+      "image": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["San Diego"]
+    },
+    {
+      "id": "orange-county",
+      "name": "Orange County",
+      "blurb": "Beach towns, planned neighborhoods, and family houses.",
+      "image": "https://images.unsplash.com/photo-1501183638710-841dd1904471?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Irvine", "Newport Beach", "Anaheim"]
+    },
+    {
+      "id": "sacramento",
+      "name": "Sacramento",
+      "blurb": "Tree-lined streets and comfortable inland homes.",
+      "image": "https://images.unsplash.com/photo-1449844908441-8829872d2607?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Sacramento"]
+    },
+    {
+      "id": "santa-barbara",
+      "name": "Santa Barbara",
+      "blurb": "Red tile roofs, gardens, and a slower coastal pace.",
+      "image": "https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Santa Barbara"]
+    },
+    {
+      "id": "silicon-valley",
+      "name": "Silicon Valley / San Jose",
+      "blurb": "Ranch houses, townhomes, and quiet cul-de-sacs.",
+      "image": "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["San Jose", "Palo Alto", "Mountain View"]
+    },
+    {
+      "id": "palm-springs",
+      "name": "Palm Springs",
+      "blurb": "Desert modern homes, palms, and mountain views.",
+      "image": "https://images.unsplash.com/photo-1613490493576-7fde63acd811?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Palm Springs"]
+    }
+  ]
+}

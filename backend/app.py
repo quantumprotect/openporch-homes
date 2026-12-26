@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -71,6 +72,7 @@ SETTING_KEYS = (
     "hero_headline",
     "hero_subcopy",
     "about_copy",
+    "homepage_showcase_mode",
 )
 NOTIFY_KEYS = (
     "notify_visit",
@@ -83,7 +85,7 @@ ADMIN_SETTING_KEYS = SETTING_KEYS + NOTIFY_KEYS + (
     "discord_webhook_url",
     "signup_verification_mode",
 )
-PUBLIC_SETTING_KEYS = SETTING_KEYS + ("signup_verification_mode",)
+PUBLIC_SETTING_KEYS = SETTING_KEYS + ("signup_verification_mode", "homepage_showcase_mode")
 DEFAULT_PHONE = "(442) 439-3098"
 DEFAULT_OFFICE_ADDRESS = "Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)"
 PLACEHOLDER_PHONES = {"", "Available on request"}
@@ -107,8 +109,10 @@ DEFAULT_SETTINGS = {
     "notify_application": "1",
     "notify_signup": "1",
     "signup_verification_mode": "robot",
+    "homepage_showcase_mode": "standard",
     "admin_password_hash": "",
 }
+GEO_TIMEOUT = 2.5
 GEMINI_BACKOFF = (2, 5, 10)
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 IMAGE_TIMEOUT = 10
@@ -453,13 +457,46 @@ def public_house(row, include_private=False):
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "pet_friendly": pet_friendly(row["pet_policy"]),
-        "has_virtual_tour": bool(row["virtual_tour_url"]),
+        "has_virtual_tour": bool(row["virtual_tour_url"]) or "Tour available" in amenities,
         "is_new": _is_new(row["created_at"]),
+        "featured": "Featured" in amenities,
+        "area": area_for_house(row["city"], row["neighborhood"]),
+        "view_count": int(row["view_count"] or 0) if "view_count" in row.keys() else 0,
     }
     if include_private:
         data["ai_notes"] = row["ai_notes"]
         data["photo_urls"] = json.loads(row["photo_urls"] or "[]")
     return data
+
+
+CALIFORNIA_AREAS = (
+    {"id": "los-angeles", "name": "Los Angeles", "cities": ("Los Angeles", "Pasadena", "Santa Monica", "Long Beach")},
+    {"id": "bay-area", "name": "San Francisco / Bay Area", "cities": ("San Francisco", "Oakland", "Berkeley")},
+    {"id": "san-diego", "name": "San Diego", "cities": ("San Diego",)},
+    {"id": "orange-county", "name": "Orange County", "cities": ("Irvine", "Newport Beach", "Anaheim", "Costa Mesa", "Huntington Beach")},
+    {"id": "sacramento", "name": "Sacramento", "cities": ("Sacramento",)},
+    {"id": "santa-barbara", "name": "Santa Barbara", "cities": ("Santa Barbara",)},
+    {"id": "silicon-valley", "name": "Silicon Valley / San Jose", "cities": ("San Jose", "Palo Alto", "Mountain View", "Sunnyvale", "Cupertino")},
+    {"id": "palm-springs", "name": "Palm Springs", "cities": ("Palm Springs", "Palm Desert", "Cathedral City")},
+)
+
+
+def area_for_house(city, neighborhood=""):
+    hay = f"{city or ''} {neighborhood or ''}".lower()
+    for area in CALIFORNIA_AREAS:
+        if any(item.lower() in hay for item in area["cities"]):
+            return area["id"]
+    return ""
+
+
+def load_site_design():
+    path = BASE_DIR / "site_design.json"
+    if not path.exists():
+        return {"areas": [dict(area, cities=list(area["cities"])) for area in CALIFORNIA_AREAS]}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"areas": [dict(area, cities=list(area["cities"])) for area in CALIFORNIA_AREAS]}
 
 
 def _is_new(created_at):
@@ -564,7 +601,8 @@ def create_app(test_config=None):
                 ai_notes TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'pending',
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                view_count INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS applications (
                 id TEXT PRIMARY KEY,
@@ -654,6 +692,9 @@ def create_app(test_config=None):
                 "UPDATE settings SET value = ? WHERE key = 'office_address'",
                 (DEFAULT_OFFICE_ADDRESS,),
             )
+        columns = [item[1] for item in conn.execute("PRAGMA table_info(houses)").fetchall()]
+        if "view_count" not in columns:
+            conn.execute("ALTER TABLE houses ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0")
         conn.commit()
         conn.close()
 
@@ -810,10 +851,80 @@ def create_app(test_config=None):
         ]
 
     def client_ip():
+        cloudflare = (request.headers.get("CF-Connecting-IP") or "").strip()
+        if cloudflare:
+            return cloudflare
         forwarded = request.headers.get("X-Forwarded-For", "")
         if forwarded:
             return forwarded.split(",")[0].strip()
-        return request.remote_addr or "unknown"
+        return request.remote_addr or ""
+
+    def is_private_ip(value):
+        try:
+            parsed = ipaddress.ip_address(value)
+        except ValueError:
+            return True
+        return bool(parsed.is_private or parsed.is_loopback or parsed.is_reserved or parsed.is_link_local or parsed.is_multicast)
+
+    def lookup_ip_location(ip):
+        if not ip or is_private_ip(ip):
+            return {"ok": False, "ip": ip or "", "reason": "private_or_unknown"}
+        url = (
+            "http://ip-api.com/json/"
+            + ip
+            + "?fields=status,message,country,countryCode,region,regionName,city,lat,lon"
+        )
+        req = Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "application/json"})
+        try:
+            with urlopen(req, timeout=GEO_TIMEOUT) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except (HTTPError, URLError, TimeoutError, ValueError, OSError, json.JSONDecodeError):
+            return {"ok": False, "ip": ip, "reason": "lookup_failed"}
+        if payload.get("status") != "success":
+            return {"ok": False, "ip": ip, "reason": payload.get("message") or "lookup_failed"}
+        return {
+            "ok": True,
+            "ip": ip,
+            "city": payload.get("city") or "",
+            "region": payload.get("region") or "",
+            "region_name": payload.get("regionName") or "",
+            "country": payload.get("countryCode") or "",
+            "lat": payload.get("lat"),
+            "lon": payload.get("lon"),
+        }
+
+    def location_score(house, geo):
+        if not geo or not geo.get("ok"):
+            return 0
+        city = (house.get("city") or "").strip().lower()
+        state = (house.get("state") or "").strip().upper()
+        visitor_city = (geo.get("city") or "").strip().lower()
+        visitor_region = (geo.get("region") or "").strip().upper()
+        visitor_country = (geo.get("country") or "").strip().upper()
+        score = 0
+        if visitor_city and city == visitor_city:
+            score += 300
+        visitor_area = area_for_house(geo.get("city") or "", "")
+        if visitor_area and house.get("area") == visitor_area:
+            score += 200
+        if visitor_region and state == visitor_region:
+            score += 100
+        elif visitor_country in {"US", "USA"} and state == "CA":
+            score += 20
+        return score
+
+    def showcase_houses(geo, limit=6):
+        rows = db().execute("SELECT * FROM houses WHERE status = 'public'").fetchall()
+        houses = [public_house(row) for row in rows]
+        houses.sort(
+            key=lambda house: (
+                location_score(house, geo),
+                int(house.get("view_count") or 0),
+                house.get("created_at") or "",
+            ),
+            reverse=True,
+        )
+        return houses[:limit]
 
     def issue_verification_code(renter_id, email, full_name):
         code = f"{secrets.randbelow(1_000_000):06d}"
@@ -1027,7 +1138,13 @@ def create_app(test_config=None):
         raise RuntimeError(last_error)
 
     def lookup_prompt(address):
-        return f"""
+        return house_info_prompt([address])
+
+    def house_info_prompt(addresses):
+        cleaned = [as_text(item) for item in addresses if as_text(item)]
+        if len(cleaned) <= 1:
+            address = cleaned[0] if cleaned else ""
+            return f"""
 Look up this California residential rental address on Zillow and other public real estate listings using Google Search:
 {address}
 
@@ -1037,6 +1154,25 @@ property_type, year_built, available_date, pet_policy, parking, lease_term, desc
 amenities, zillow_url, virtual_tour_url, photo_urls, ai_notes.
 
 Rules:
+- state should be "CA" unless the listing clearly says otherwise.
+- rent_price and deposit are monthly USD numbers with no currency symbols.
+- amenities is an array of short strings.
+- photo_urls is an array of direct http(s) image URLs when available.
+- Use null or empty string when a field is unknown.
+- Do not invent a listing that you cannot find; still return the address fields you can confirm and explain gaps in ai_notes.
+""".strip()
+        listed = "\n".join(f"- {item}" for item in cleaned)
+        return f"""
+Look up these California residential rental addresses on Zillow and other public real estate listings using Google Search:
+{listed}
+
+Return ONLY a JSON array. Each item must be an object with these keys:
+title, address, city, state, zip_code, neighborhood, rent_price, deposit, beds, baths, sqft,
+property_type, year_built, available_date, pet_policy, parking, lease_term, description,
+amenities, zillow_url, virtual_tour_url, photo_urls, ai_notes.
+
+Rules:
+- Return one object per address, in the same order.
 - state should be "CA" unless the listing clearly says otherwise.
 - rent_price and deposit are monthly USD numbers with no currency symbols.
 - amenities is an array of short strings.
@@ -1078,7 +1214,7 @@ Rules:
         }
 
     def insert_house(fields, status="pending"):
-        house_id = uuid.uuid4().hex
+        house_id = as_text(fields.get("id")) or uuid.uuid4().hex
         now = utc_now()
         photos = fields.get("photos") or []
         db().execute(
@@ -1178,6 +1314,7 @@ Rules:
         property_type = as_text(request.args.get("property_type")).lower()
         pet = as_text(request.args.get("pet_friendly")).lower()
         tour = as_text(request.args.get("has_virtual_tour")).lower()
+        area = as_text(request.args.get("area")).lower()
         sort = as_text(request.args.get("sort")) or "newest"
         houses = [public_house(row) for row in rows]
         filtered = []
@@ -1207,6 +1344,8 @@ Rules:
             if pet in {"1", "true", "yes"} and not house.get("pet_friendly"):
                 continue
             if tour in {"1", "true", "yes"} and not house.get("has_virtual_tour"):
+                continue
+            if area and (house.get("area") or "") != area:
                 continue
             filtered.append(house)
         if sort == "rent_asc":
@@ -1280,6 +1419,53 @@ Rules:
     @app.get("/api/settings")
     def public_settings():
         return jsonify({"ok": True, "settings": public_settings_payload()})
+
+    @app.get("/api/areas")
+    def list_areas():
+        rows = db().execute(
+            "SELECT * FROM houses WHERE status = 'public'"
+        ).fetchall()
+        houses = [public_house(row) for row in rows]
+        catalog = load_site_design()
+        areas = []
+        for area in catalog.get("areas") or []:
+            matched = [house for house in houses if house.get("area") == area.get("id")]
+            rents = [house["rent_price"] for house in matched if house.get("rent_price") is not None]
+            rents.sort()
+            median = rents[len(rents) // 2] if rents else None
+            areas.append(
+                {
+                    "id": area.get("id"),
+                    "name": area.get("name"),
+                    "blurb": area.get("blurb") or "",
+                    "image": area.get("image") or "",
+                    "cities": area.get("cities") or [],
+                    "count": len(matched),
+                    "median_rent": median,
+                }
+            )
+        return jsonify({"ok": True, "areas": areas})
+
+    @app.get("/api/geo")
+    def visitor_geo():
+        location = lookup_ip_location(client_ip())
+        return jsonify({"ok": True, "location": location})
+
+    @app.get("/api/houses/showcase")
+    def public_showcase():
+        location = lookup_ip_location(client_ip())
+        houses = showcase_houses(location, limit=6)
+        mode = get_settings().get("homepage_showcase_mode") or "standard"
+        return jsonify(
+            {
+                "ok": True,
+                "mode": mode,
+                "location": location,
+                "houses": houses,
+                "count": len(houses),
+                "rotate_seconds": 10,
+            }
+        )
 
     @app.get("/api/houses")
     def list_public_houses():
@@ -1626,6 +1812,177 @@ Rules:
         db().commit()
         return jsonify({"ok": True})
 
+    def parse_id_list(payload):
+        ids = payload.get("ids") or payload.get("house_ids") or []
+        if isinstance(ids, str):
+            ids = [item.strip() for item in ids.split(",") if item.strip()]
+        if not isinstance(ids, list):
+            return []
+        cleaned = []
+        for item in ids:
+            house_id = as_text(item)
+            if house_id and house_id not in cleaned:
+                cleaned.append(house_id)
+        return cleaned
+
+    @app.post("/api/admin/houses/bulk-approve")
+    @require_admin
+    def admin_bulk_approve():
+        payload = request.get_json(silent=True) or {}
+        ids = parse_id_list(payload)
+        if not ids:
+            return json_error("Select at least one house.")
+        publish = bool(payload.get("publish"))
+        status = "public" if publish else "delisted"
+        updated = []
+        skipped = []
+        for house_id in ids:
+            row = house_row(house_id)
+            if not row:
+                skipped.append({"id": house_id, "reason": "not found"})
+                continue
+            if row["status"] != "pending":
+                skipped.append({"id": house_id, "reason": "not pending"})
+                continue
+            db().execute(
+                "UPDATE houses SET status = ?, updated_at = ? WHERE id = ?",
+                (status, utc_now(), house_id),
+            )
+            updated.append(house_id)
+        db().commit()
+        return jsonify({"ok": True, "updated": updated, "skipped": skipped, "count": len(updated)})
+
+    @app.post("/api/admin/houses/bulk-status")
+    @require_admin
+    def admin_bulk_status():
+        payload = request.get_json(silent=True) or {}
+        ids = parse_id_list(payload)
+        status = as_text(payload.get("status")) or "public"
+        if not ids:
+            return json_error("Select at least one house.")
+        if status not in {"public", "delisted"}:
+            return json_error("Status must be public or delisted.")
+        updated = []
+        skipped = []
+        for house_id in ids:
+            row = house_row(house_id)
+            if not row:
+                skipped.append({"id": house_id, "reason": "not found"})
+                continue
+            if row["status"] == "pending":
+                skipped.append({"id": house_id, "reason": "pending"})
+                continue
+            db().execute(
+                "UPDATE houses SET status = ?, updated_at = ? WHERE id = ?",
+                (status, utc_now(), house_id),
+            )
+            updated.append(house_id)
+        db().commit()
+        return jsonify({"ok": True, "updated": updated, "skipped": skipped, "count": len(updated)})
+
+    @app.get("/api/admin/ai-prompt")
+    @require_admin
+    def admin_ai_prompt():
+        raw = as_text(request.args.get("addresses") or request.args.get("address"))
+        addresses = [line.strip() for line in raw.replace(",", "\n").splitlines() if line.strip()]
+        if not addresses:
+            return json_error("Provide one or more addresses.")
+        return jsonify(
+            {
+                "ok": True,
+                "mode": "multiple" if len(addresses) > 1 else "single",
+                "addresses": addresses,
+                "prompt": house_info_prompt(addresses),
+            }
+        )
+
+    @app.post("/api/admin/ai-prompt")
+    @require_admin
+    def admin_ai_prompt_post():
+        payload = request.get_json(silent=True) or {}
+        addresses = payload.get("addresses") or []
+        if isinstance(addresses, str):
+            addresses = [line.strip() for line in addresses.splitlines() if line.strip()]
+        if payload.get("address"):
+            addresses = [payload.get("address")] + list(addresses)
+        addresses = [as_text(item) for item in addresses if as_text(item)]
+        if not addresses:
+            return json_error("Provide one or more addresses.")
+        return jsonify(
+            {
+                "ok": True,
+                "mode": "multiple" if len(addresses) > 1 else "single",
+                "addresses": addresses,
+                "prompt": house_info_prompt(addresses),
+            }
+        )
+
+    def parse_import_json(text):
+        raw = str(text or "").strip()
+        if not raw:
+            raise ValueError("Paste JSON for one house or a list of houses.")
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            fenced = re.search(r"```(?:json)?\s*(\[.*\]|\{.*\})\s*```", raw, re.DOTALL | re.IGNORECASE)
+            if fenced:
+                return json.loads(fenced.group(1))
+            start_obj, end_obj = raw.find("{"), raw.rfind("}")
+            start_arr, end_arr = raw.find("["), raw.rfind("]")
+            if start_arr >= 0 and end_arr > start_arr and (start_obj < 0 or start_arr < start_obj):
+                return json.loads(raw[start_arr : end_arr + 1])
+            if start_obj >= 0 and end_obj > start_obj:
+                return json.loads(raw[start_obj : end_obj + 1])
+            raise ValueError("Could not parse pasted JSON.")
+
+    def parse_import_payload(payload):
+        if isinstance(payload, list):
+            return payload
+        if isinstance(payload, dict):
+            if isinstance(payload.get("houses"), list):
+                return payload.get("houses")
+            text = payload.get("json") or payload.get("text") or ""
+            if text:
+                parsed = parse_import_json(text) if isinstance(text, str) else text
+                return parse_import_payload(parsed)
+            if payload.get("address") or payload.get("title"):
+                return [payload]
+        if isinstance(payload, str):
+            return parse_import_payload(parse_import_json(payload))
+        raise ValueError("Paste a house object, a list of houses, or JSON text.")
+
+    @app.post("/api/admin/import")
+    @require_admin
+    def admin_import_houses():
+        payload = request.get_json(silent=True)
+        if payload is None:
+            payload = request.get_data(as_text=True)
+        try:
+            items = parse_import_payload(payload)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return json_error(str(exc))
+        if not items:
+            return json_error("No houses found in the pasted data.")
+        created = []
+        errors = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                errors.append({"index": index, "error": "Each house must be a JSON object."})
+                continue
+            fallback = as_text(item.get("address") or item.get("title")) or f"Imported house {index + 1}"
+            fields = normalize_lookup(item, fallback)
+            photos, skipped = attach_downloaded_photos(fields.get("photo_urls") or [])
+            fields["photos"] = photos
+            row = insert_house(fields, status="pending")
+            created.append(
+                {
+                    "house": public_house(row, include_private=True),
+                    "photos_downloaded": len(photos),
+                    "photos_skipped": skipped,
+                }
+            )
+        return jsonify({"ok": True, "created": created, "errors": errors, "count": len(created)}), 201
+
     @app.post("/api/admin/houses/<house_id>/approve")
     @require_admin
     def admin_approve_house(house_id):
@@ -1908,6 +2265,12 @@ Rules:
                 return json_error("signup_verification_mode must be email or robot.")
             incoming = dict(incoming)
             incoming["signup_verification_mode"] = mode
+        if "homepage_showcase_mode" in incoming:
+            showcase = as_text(incoming.get("homepage_showcase_mode")).lower()
+            if showcase not in {"standard", "rotate_top_viewed"}:
+                return json_error("homepage_showcase_mode must be standard or rotate_top_viewed.")
+            incoming = dict(incoming)
+            incoming["homepage_showcase_mode"] = showcase
         for key in ADMIN_SETTING_KEYS:
             if key not in incoming:
                 continue
@@ -2007,7 +2370,13 @@ Rules:
         fields = house_alert_fields(house)
         fields.append({"name": "Renter", "value": renter_label(renter)})
         notify_discord_async("notify_house_view", "House address viewed", fields, color=0x175CD3)
-        return jsonify({"ok": True})
+        db().execute(
+            "UPDATE houses SET view_count = COALESCE(view_count, 0) + 1 WHERE id = ?",
+            (house_id,),
+        )
+        db().commit()
+        updated = house_row(house_id)
+        return jsonify({"ok": True, "view_count": int(updated["view_count"] or 0)})
 
     @app.post("/api/track/phone-view")
     def track_phone_view():

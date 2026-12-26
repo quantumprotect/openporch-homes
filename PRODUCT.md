@@ -28,17 +28,17 @@ Frontend is intended for GitHub Pages from `main` `/`. Backend is intended for O
 
 ## Capabilities and Constraints
 
-Public: search and filter public houses, favorites in `localStorage`, property detail with gallery and virtual tour, tap-to-reveal phone number, renter sign-in/register with email or Openporch Protect captcha, rental application (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings.
+Public: search and filter public houses, California area filters, favorites in `localStorage`, property detail with gallery and virtual tour, tap-to-reveal phone number, renter sign-in/register with email or Openporch Protect captcha, rental application opened from a homepage CTA (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings, optional rotating top-viewed showcase.
 
-Admin: token auth, single and batch Gemini lookup with automatic photo download, pending review, inventory list/delist/edit/delete, applications, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, and admin password change.
+Admin: token auth, single and batch Gemini lookup with automatic photo download, AI prompt generation and JSON import for one or many houses, pending review with bulk approve, inventory list/delist/edit/delete with bulk publish and view counts, applications, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, homepage showcase mode, and admin password change.
 
 House status is `pending`, `delisted`, or `public`. Public API returns only `public` houses.
 
-Do not invent a DRE license number or live listing inventory. Default office copy is Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment) and the default contact phone is (442) 439-3098. Both remain editable in Admin → Site Settings.
+Do not invent a DRE license number or live listing inventory. Design photography may show homes and California neighborhoods, but it must not be presented as available rental listings. Default office copy is Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment) and the default contact phone is (442) 439-3098. Both remain editable in Admin → Site Settings.
 
 ## Brand Commitments
 
-Name: Openporch Homes (`openporchhomes.com`, default contact `hello@openporchhomes.com`). California-focused residential rentals. Visual system pinned by the request: Norhart minimalist neutrals, Source Sans 3, Pacific Blue `#1D5BD6`, coral `#D92D20` for saved hearts and New badges, emerald `#067647` for Available. Custom logo: welcoming open-porch house mark.
+Name: Openporch Homes (`openporchhomes.com`, default contact `hello@openporchhomes.com`). California-focused residential rentals. Visual system: warm cream and linen surfaces, terracotta actions, amber and coastal teal accents, Source Sans 3, and a calm uncluttered layout. Custom logo: welcoming open-porch house mark.
 
 ## Evidence on Hand
 
