@@ -24,13 +24,13 @@ Listings enter through Gemini address lookup (Zillow and public listing search),
 
 ## Operating Context
 
-Frontend is intended for GitHub Pages from `main` `/`. Backend is intended for Oluchi's VPS (`https://realty-api.axionswap.com`) and is portable to PythonAnywhere. Local development uses `http://127.0.0.1:5010`. Gemini lookup requires `GEMINI_API_KEY`. Admin login uses `ADMIN_PASSWORD`.
+Frontend is intended for GitHub Pages from `main` `/`. Backend is intended for Oluchi's VPS (`https://realty-api.axionswap.com`) and is portable to PythonAnywhere. Local development uses `http://127.0.0.1:5010`. Gemini lookup requires `GEMINI_API_KEY` or keys saved in Admin. Optional `GEMINI_API_KEYS` seeds extra fallback keys. Admin login uses `ADMIN_PASSWORD`.
 
 ## Capabilities and Constraints
 
 Public: search and filter public houses, California area filters, favorites in `localStorage`, property detail with gallery and virtual tour, Compare Rent on listing cards and house details, tap-to-reveal phone number, renter sign-in/register with email or Openporch Protect captcha, rental application opened from a homepage CTA and rendered from the saved admin form schema (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings, optional rotating top-viewed showcase, admin-selected Default or Christmas website theme, and an optional Holiday Special Rental Offer banner on the homepage and Saved Houses.
 
-Admin: token auth, single and batch Gemini lookup with automatic photo download, California rental `.txt` prompt generation, `.txt` report paste/upload and JSON import for one or many houses, duplicate address checks against the House List and Review List, pending review with bulk approve, inventory list/delist/edit/delete with bulk publish and view counts, other-site rent comparison editing, applications with PDF and ZIP export, application form builder, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, homepage showcase mode, website theme, holiday offer banner, auto price review for newly added official rents, and admin password change.
+Admin: token auth, Gemini API key manager with sticky quota fallback, single and batch Gemini lookup with automatic photo download, California rental `.txt` prompt generation, `.txt` report paste/upload and JSON import for one or many houses, duplicate address checks against the House List and Review List, pending review with bulk approve, inventory list/delist/edit/delete with bulk publish and view counts, other-site rent comparison editing, applications with PDF and ZIP export, application form builder, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, homepage showcase mode, website theme, holiday offer banner, auto price review for newly added official rents, and admin password change.
 
 House status is `pending`, `delisted`, or `public`. Public API returns only `public` houses.
 

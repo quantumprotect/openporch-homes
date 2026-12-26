@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -2216,6 +2217,274 @@ class PacificCrestTests(unittest.TestCase):
             self.assertTrue(any(name.endswith("id-card.png") for name in names))
         denied_zip = self.client.post("/api/admin/applications/export-zip", json={"all": True})
         self.assertEqual(denied_zip.status_code, 401)
+
+    def _quota_error(self, req):
+        from urllib.error import HTTPError
+
+        raise HTTPError(
+            req.full_url,
+            429,
+            "Too Many Requests",
+            hdrs=None,
+            fp=io.BytesIO(
+                b'{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED"}}'
+            ),
+        )
+
+    def _gemini_key_from_request(self, req):
+        return req.headers.get("X-goog-api-key") or req.headers.get("x-goog-api-key")
+
+    def _replace_seeded_keys(self, token, keys):
+        listed = self.client.get("/api/admin/gemini-keys", headers=self.auth(token)).get_json()["keys"]
+        created = []
+        for index, api_key in enumerate(keys):
+            res = self.client.post(
+                "/api/admin/gemini-keys",
+                headers=self.auth(token),
+                json={"api_key": api_key, "label": f"Key {index + 1}", "set_active": index == 0},
+            )
+            self.assertEqual(res.status_code, 201, res.get_json())
+            created.append(res.get_json()["key"])
+        for item in listed:
+            deleted = self.client.delete(f"/api/admin/gemini-keys/{item['id']}", headers=self.auth(token))
+            self.assertEqual(deleted.status_code, 200, deleted.get_json())
+        remaining = self.client.get("/api/admin/gemini-keys", headers=self.auth(token)).get_json()["keys"]
+        self.assertEqual([item["masked_key"][-4:] for item in remaining], [key[-4:] for key in keys])
+        self.client.put(
+            f"/api/admin/gemini-keys/{remaining[0]['id']}/activate",
+            headers=self.auth(token),
+            json={"clear_quota": True},
+        )
+        return remaining
+
+    def test_gemini_keys_auto_seed_from_env(self):
+        token = self.login()
+        listed = self.client.get("/api/admin/gemini-keys", headers=self.auth(token))
+        self.assertEqual(listed.status_code, 200)
+        keys = listed.get_json()["keys"]
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(keys[0]["is_active"])
+        self.assertEqual(keys[0]["masked_key"], "test…-key")
+        blob = json.dumps(listed.get_json())
+        self.assertNotIn("test-gemini-key", blob)
+        self.assertNotIn("api_key", keys[0])
+
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        multi = create_app(
+            {
+                "TESTING": True,
+                "DATA_DIR": root / "data",
+                "UPLOAD_DIR": root / "uploads",
+                "DATABASE": root / "data" / "pcr.db",
+                "SECRET_KEY": "test-secret-key",
+                "ADMIN_PASSWORD": "test-admin-password",
+                "GEMINI_API_KEY": "",
+                "GEMINI_API_KEYS": "TEST_KEY_ONE_1234, TEST_KEY_TWO_5678",
+                "GEMINI_PACE_SECONDS": 0,
+            }
+        )
+        client = multi.test_client()
+        login = client.post("/api/admin/login", json={"password": "test-admin-password"})
+        headers = {"Authorization": "Bearer " + login.get_json()["token"]}
+        seeded = client.get("/api/admin/gemini-keys", headers=headers).get_json()["keys"]
+        self.assertEqual([item["masked_key"] for item in seeded], ["TEST…1234", "TEST…5678"])
+        self.assertTrue(seeded[0]["is_active"])
+        self.assertFalse(seeded[1]["is_active"])
+        self.assertNotIn("TEST_KEY_ONE_1234", json.dumps(seeded))
+        tmp.cleanup()
+
+    def test_gemini_keys_admin_crud_masking_and_auth(self):
+        denied = self.client.get("/api/admin/gemini-keys")
+        self.assertEqual(denied.status_code, 401)
+        token = self.login()
+        added = self.client.post(
+            "/api/admin/gemini-keys",
+            headers=self.auth(token),
+            json={"api_key": "  TEST_KEY_ONE_1234  ", "label": "Backup", "set_active": False},
+        )
+        self.assertEqual(added.status_code, 201, added.get_json())
+        payload = added.get_json()
+        self.assertEqual(payload["key"]["masked_key"], "TEST…1234")
+        self.assertEqual(payload["key"]["label"], "Backup")
+        self.assertNotIn("TEST_KEY_ONE_1234", json.dumps(payload))
+        duplicate = self.client.post(
+            "/api/admin/gemini-keys",
+            headers=self.auth(token),
+            json={"api_key": "TEST_KEY_ONE_1234"},
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        empty = self.client.post(
+            "/api/admin/gemini-keys",
+            headers=self.auth(token),
+            json={"api_key": "   "},
+        )
+        self.assertEqual(empty.status_code, 400)
+        second = self.client.post(
+            "/api/admin/gemini-keys",
+            headers=self.auth(token),
+            json={"api_key": "TEST_KEY_TWO_5678", "label": "Key 2", "set_active": True},
+        )
+        self.assertEqual(second.status_code, 201)
+        keys = self.client.get("/api/admin/gemini-keys", headers=self.auth(token)).get_json()["keys"]
+        active = [item for item in keys if item["is_active"]]
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["masked_key"], "TEST…5678")
+        ids = [item["id"] for item in keys]
+        reordered = self.client.put(
+            "/api/admin/gemini-keys/reorder",
+            headers=self.auth(token),
+            json={"ids": list(reversed(ids))},
+        )
+        self.assertEqual(reordered.status_code, 200)
+        self.assertEqual([item["id"] for item in reordered.get_json()["keys"]], list(reversed(ids)))
+        activate = self.client.patch(
+            f"/api/admin/gemini-keys/{ids[0]}/activate",
+            headers=self.auth(token),
+            json={},
+        )
+        self.assertEqual(activate.status_code, 200)
+        self.assertTrue(activate.get_json()["key"]["is_active"])
+        deleted = self.client.delete(f"/api/admin/gemini-keys/{ids[0]}", headers=self.auth(token))
+        self.assertEqual(deleted.status_code, 200)
+        remaining = deleted.get_json()["keys"]
+        self.assertTrue(any(item["is_active"] for item in remaining))
+        self.assertNotIn("TEST_KEY_TWO_5678", json.dumps(remaining))
+        unauth_add = self.client.post("/api/admin/gemini-keys", json={"api_key": "TEST_KEY_THREE_9012"})
+        self.assertEqual(unauth_add.status_code, 401)
+        conn = sqlite3.connect(self.app.config["DATABASE"])
+        stored = [row[0] for row in conn.execute("SELECT api_key FROM gemini_api_keys").fetchall()]
+        conn.close()
+        self.assertIn("TEST_KEY_TWO_5678", stored)
+
+    def test_gemini_sticky_quota_fallback(self):
+        token = self.login()
+        self._replace_seeded_keys(token, ["TEST_KEY_ONE_1234", "TEST_KEY_TWO_5678"])
+        listing = self._listing("100 Main St, Sacramento, CA")
+        listing["photo_urls"] = []
+        used = []
+
+        def fake_urlopen(req, timeout=10):
+            key = self._gemini_key_from_request(req)
+            used.append(key)
+            if key == "TEST_KEY_ONE_1234":
+                self._quota_error(req)
+            self.assertEqual(key, "TEST_KEY_TWO_5678")
+            return FakeResponse(gemini_body(listing))
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            first = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "100 Main St, Sacramento, CA"},
+            )
+        self.assertEqual(first.status_code, 201, first.get_json())
+        self.assertEqual(used[0], "TEST_KEY_ONE_1234")
+        self.assertIn("TEST_KEY_TWO_5678", used)
+        keys = self.client.get("/api/admin/gemini-keys", headers=self.auth(token)).get_json()["keys"]
+        active = next(item for item in keys if item["is_active"])
+        self.assertEqual(active["masked_key"], "TEST…5678")
+        exhausted = next(item for item in keys if item["masked_key"] == "TEST…1234")
+        self.assertTrue(exhausted["quota_exhausted_at"])
+
+        used.clear()
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            second = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "200 Capitol Mall, Sacramento, CA"},
+            )
+        self.assertEqual(second.status_code, 201, second.get_json())
+        self.assertTrue(used)
+        self.assertTrue(all(key == "TEST_KEY_TWO_5678" for key in used))
+        self.assertNotIn("TEST_KEY_ONE_1234", used)
+
+    def test_gemini_chained_quota_fallback_keeps_last_success(self):
+        token = self.login()
+        self._replace_seeded_keys(
+            token,
+            ["TEST_KEY_ONE_1234", "TEST_KEY_TWO_5678", "TEST_KEY_THREE_9012"],
+        )
+        listing = self._listing("100 Main St, Sacramento, CA")
+        listing["photo_urls"] = []
+        used = []
+
+        def fake_urlopen(req, timeout=10):
+            key = self._gemini_key_from_request(req)
+            used.append(key)
+            if key in {"TEST_KEY_ONE_1234", "TEST_KEY_TWO_5678"}:
+                self._quota_error(req)
+            self.assertEqual(key, "TEST_KEY_THREE_9012")
+            return FakeResponse(gemini_body(listing))
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            res = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "100 Main St, Sacramento, CA"},
+            )
+        self.assertEqual(res.status_code, 201, res.get_json())
+        self.assertEqual(used[0], "TEST_KEY_ONE_1234")
+        self.assertIn("TEST_KEY_TWO_5678", used)
+        self.assertIn("TEST_KEY_THREE_9012", used)
+        keys = self.client.get("/api/admin/gemini-keys", headers=self.auth(token)).get_json()["keys"]
+        active = next(item for item in keys if item["is_active"])
+        self.assertEqual(active["masked_key"], "TEST…9012")
+
+    def test_gemini_all_keys_quota_exhausted(self):
+        token = self.login()
+        self._replace_seeded_keys(token, ["TEST_KEY_ONE_1234", "TEST_KEY_TWO_5678"])
+        used = []
+
+        def fake_urlopen(req, timeout=10):
+            used.append(self._gemini_key_from_request(req))
+            self._quota_error(req)
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            with self.assertLogs("openporch", level="WARNING") as captured:
+                res = self.client.post(
+                    "/api/admin/lookup",
+                    headers=self.auth(token),
+                    json={"address": "100 Main St, Sacramento, CA"},
+                )
+        self.assertEqual(res.status_code, 502)
+        payload = res.get_json()
+        self.assertIn("All configured Gemini API keys reached their quota limit", payload["error"])
+        self.assertEqual(set(used), {"TEST_KEY_ONE_1234", "TEST_KEY_TWO_5678"})
+        self.assertLessEqual(len(used), 4)
+        blob = "\n".join(captured.output) + json.dumps(payload)
+        self.assertNotIn("TEST_KEY_ONE_1234", blob)
+        self.assertNotIn("TEST_KEY_TWO_5678", blob)
+
+    def test_gemini_non_quota_error_does_not_rotate_keys(self):
+        token = self.login()
+        self._replace_seeded_keys(token, ["TEST_KEY_ONE_1234", "TEST_KEY_TWO_5678"])
+        used = []
+
+        def fake_urlopen(req, timeout=10):
+            from urllib.error import HTTPError
+
+            used.append(self._gemini_key_from_request(req))
+            raise HTTPError(
+                req.full_url,
+                503,
+                "unavailable",
+                hdrs=None,
+                fp=io.BytesIO(b'{"error":{"message":"The model is overloaded."}}'),
+            )
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            res = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "100 Main St, Sacramento, CA"},
+            )
+        self.assertEqual(res.status_code, 502)
+        self.assertTrue(used)
+        self.assertTrue(all(key == "TEST_KEY_ONE_1234" for key in used))
+        keys = self.client.get("/api/admin/gemini-keys", headers=self.auth(token)).get_json()["keys"]
+        active = next(item for item in keys if item["is_active"])
+        self.assertEqual(active["masked_key"], "TEST…1234")
 
     def _enable_auto_price_review(self, token, **overrides):
         payload = {
