@@ -53,7 +53,9 @@ from application_form import (
 )
 from rental_report import (
     ReportParseError,
+    extract_tour_urls_from_mapping,
     house_info_prompt as build_house_info_prompt,
+    is_amh_brand_text,
     load_prompt_template,
     looks_like_rental_report,
     parse_json_houses,
@@ -63,6 +65,8 @@ from rental_report import (
     resolve_house_state,
     infer_state_from_text,
     normalize_state_code,
+    sanitize_renter_facing_list,
+    sanitize_renter_facing_text,
     select_single_source_image_urls,
 )
 from price_review import (
@@ -634,17 +638,26 @@ def pet_friendly(policy):
     return any(token in text for token in ("pet", "dog", "cat", "allowed", "welcome", "ok", "friendly"))
 
 
+def public_listing_url(value, public=False):
+    url = as_text(value)
+    if public and is_amh_brand_text(url):
+        return ""
+    return url
+
+
 def public_house(row, include_private=False):
     photos = normalize_photos(json.loads(row["photos"] or "[]"))
-    amenities = json.loads(row["amenities"] or "[]")
+    if not include_private:
+        photos = [{key: value for key, value in photo.items() if key != "source_url"} for photo in photos]
+    amenities = sanitize_renter_facing_list(json.loads(row["amenities"] or "[]"))
     data = {
         "id": row["id"],
-        "title": row["title"],
+        "title": sanitize_renter_facing_text(row["title"]) or row["address"],
         "address": row["address"],
         "city": row["city"],
         "state": row["state"],
         "zip_code": row["zip_code"],
-        "neighborhood": row["neighborhood"],
+        "neighborhood": sanitize_renter_facing_text(row["neighborhood"]),
         "rent_price": row["rent_price"],
         "deposit": row["deposit"],
         "beds": row["beds"],
@@ -653,12 +666,12 @@ def public_house(row, include_private=False):
         "property_type": row["property_type"],
         "year_built": row["year_built"],
         "available_date": row["available_date"],
-        "pet_policy": row["pet_policy"],
-        "parking": row["parking"],
-        "lease_term": row["lease_term"],
-        "description": row["description"],
+        "pet_policy": sanitize_renter_facing_text(row["pet_policy"]),
+        "parking": sanitize_renter_facing_text(row["parking"]),
+        "lease_term": sanitize_renter_facing_text(row["lease_term"]),
+        "description": sanitize_renter_facing_text(row["description"]),
         "amenities": amenities,
-        "zillow_url": row["zillow_url"],
+        "zillow_url": public_listing_url(row["zillow_url"], public=not include_private),
         "virtual_tour_url": clean_virtual_tour_url(row["virtual_tour_url"]),
         "photos": photos,
         "cover_url": next((p.get("url") for p in photos if p.get("cover")), photos[0]["url"] if photos else ""),
@@ -1620,6 +1633,8 @@ def create_app(test_config=None):
             or host.endswith(".rentpath.com")
         ):
             headers["Referer"] = "https://www.rent.com/"
+        elif host == "amh.com" or host.endswith(".amh.com"):
+            headers["Referer"] = "https://www.amh.com/"
         elif parsed.scheme and parsed.netloc:
             headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
         return headers
@@ -1629,9 +1644,25 @@ def create_app(test_config=None):
         if parsed.scheme not in {"http", "https"}:
             LOG.warning("image download skipped url=%s reason=unsupported url", url)
             return None, "unsupported url"
-        req = Request(url, headers=image_download_headers(url))
+        try:
+            safe_url = assert_safe_fetch_url(url)
+        except ValueError as exc:
+            reason = str(exc) or "unsafe url"
+            LOG.warning("image download skipped url=%s reason=%s", url, reason)
+            return None, reason
+        req = Request(safe_url, headers=image_download_headers(safe_url))
         try:
             with urlopen(req, timeout=IMAGE_TIMEOUT) as resp:
+                final_url = ""
+                if hasattr(resp, "geturl"):
+                    final_url = resp.geturl() or ""
+                if final_url:
+                    try:
+                        assert_safe_fetch_url(final_url)
+                    except ValueError as exc:
+                        reason = str(exc) or "unsafe redirect"
+                        LOG.warning("image download skipped url=%s reason=%s", url, reason)
+                        return None, reason
                 status = int(getattr(resp, "status", 200) or 200)
                 content_type = (resp.headers.get("Content-Type", "") or "").split(";")[0].strip().lower()
                 data = resp.read(MAX_IMAGE_BYTES + 1)
@@ -2052,7 +2083,7 @@ def create_app(test_config=None):
         return normalize_lookup(raw, address), {"warnings": [], "errors": [], "format": "json"}
 
     def normalize_lookup(data, fallback_address):
-        amenities = as_amenities(data.get("amenities"))
+        amenities = sanitize_renter_facing_list(as_amenities(data.get("amenities")))
         photo_urls = select_single_source_image_urls(as_url_list(data.get("photo_urls")))
         address = as_text(data.get("address")) or fallback_address
         zip_code = as_text(data.get("zip_code") or data.get("zip"))
@@ -2065,13 +2096,21 @@ def create_app(test_config=None):
         )
         comparisons = rent_comparisons_from_fields(data)
         reported_rent = as_number(data.get("rent_price") or data.get("rent") or data.get("MONTHLY_RENT_USD"))
+        tour_urls = extract_tour_urls_from_mapping(data)
+        virtual_tour = clean_virtual_tour_url(tour_urls[0] if tour_urls else data.get("virtual_tour_url"))
+        listing_url = as_text(
+            data.get("zillow_url")
+            or data.get("listing_url")
+            or data.get("PRIMARY_LISTING_URL")
+            or data.get("primary_listing_url")
+        )
         return {
-            "title": as_text(data.get("title")) or address or fallback_address,
+            "title": sanitize_renter_facing_text(as_text(data.get("title"))) or address or fallback_address,
             "address": address,
             "city": as_text(data.get("city")),
             "state": state,
             "zip_code": zip_code,
-            "neighborhood": as_text(data.get("neighborhood")),
+            "neighborhood": sanitize_renter_facing_text(as_text(data.get("neighborhood"))),
             "rent_price": reported_rent,
             "deposit": as_number(data.get("deposit")),
             "beds": as_number(data.get("beds")),
@@ -2080,16 +2119,16 @@ def create_app(test_config=None):
             "property_type": as_text(data.get("property_type")),
             "year_built": as_number(data.get("year_built")),
             "available_date": as_text(data.get("available_date")),
-            "pet_policy": as_text(data.get("pet_policy")),
-            "parking": as_text(data.get("parking")),
-            "lease_term": as_text(data.get("lease_term")),
-            "description": as_text(data.get("description")),
+            "pet_policy": sanitize_renter_facing_text(as_text(data.get("pet_policy"))),
+            "parking": sanitize_renter_facing_text(as_text(data.get("parking"))),
+            "lease_term": sanitize_renter_facing_text(as_text(data.get("lease_term"))),
+            "description": sanitize_renter_facing_text(as_text(data.get("description"))),
             "amenities": amenities,
-            "zillow_url": as_text(data.get("zillow_url")),
-            "virtual_tour_url": clean_virtual_tour_url(data.get("virtual_tour_url")),
+            "zillow_url": listing_url,
+            "virtual_tour_url": virtual_tour,
             "virtual_tour_enabled": tour_flag_enabled(
                 data.get("virtual_tour_enabled"),
-                clean_virtual_tour_url(data.get("virtual_tour_url")),
+                virtual_tour,
             ),
             "photo_urls": photo_urls,
             "ai_notes": as_text(data.get("ai_notes")),
@@ -2100,6 +2139,14 @@ def create_app(test_config=None):
         house_id = as_text(fields.get("id")) or uuid.uuid4().hex
         now = utc_now()
         photos = fields.get("photos") or []
+        fields = dict(fields)
+        for field in ("title", "neighborhood", "pet_policy", "parking", "lease_term", "description"):
+            if field in fields:
+                fields[field] = sanitize_renter_facing_text(as_text(fields.get(field)))
+        if not fields.get("title"):
+            fields["title"] = fields.get("address") or ""
+        fields["amenities"] = sanitize_renter_facing_list(fields.get("amenities") or [])
+        fields["rent_comparisons"] = parse_rent_comparisons(fields.get("rent_comparisons"))
         reviewed = apply_auto_price_review(fields.get("rent_price"), get_settings())
         rent_price = reviewed["rent_price"] if reviewed else fields.get("rent_price")
         price_review_base_rent = reviewed["price_review_base_rent"] if reviewed else None
@@ -2168,7 +2215,7 @@ def create_app(test_config=None):
                 continue
             value = payload[field]
             if field == "amenities":
-                updates[field] = json.dumps(as_amenities(value))
+                updates[field] = json.dumps(sanitize_renter_facing_list(as_amenities(value)))
             elif field in NUMERIC_FIELDS:
                 updates[field] = as_number(value)
             elif field == "status":
@@ -2178,6 +2225,8 @@ def create_app(test_config=None):
                 updates[field] = status
             elif field == "virtual_tour_url":
                 updates[field] = clean_virtual_tour_url(value)
+            elif field in {"title", "neighborhood", "pet_policy", "parking", "lease_term", "description"}:
+                updates[field] = sanitize_renter_facing_text(as_text(value))
             elif field == "state":
                 explicit = normalize_state_code(as_text(value))
                 updates[field] = explicit if explicit in {"CA", "FL"} else resolve_house_state(
@@ -3047,6 +3096,10 @@ def create_app(test_config=None):
         fields["photos"] = []
         fields["photo_urls"] = as_url_list(payload.get("photo_urls"))
         fields["rent_comparisons"] = rent_comparisons_from_fields(payload)
+        for field in ("title", "neighborhood", "pet_policy", "parking", "lease_term", "description"):
+            if field in fields:
+                fields[field] = sanitize_renter_facing_text(as_text(fields.get(field)))
+        fields["amenities"] = sanitize_renter_facing_list(fields.get("amenities") or [])
         prior = duplicate_info_for(
             fields.get("address"),
             fields.get("city"),

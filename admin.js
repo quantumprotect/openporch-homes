@@ -408,7 +408,7 @@
         <div class="full rent-compare-editor" data-rent-compare="${house.id}">
           <div class="photo-manager-head">
             <strong>Other website rent prices</strong>
-            <span class="muted">Listed rents from Zillow, Redfin, Apartments.com, and other rental sites. These appear in Compare Rent on the public listing.</span>
+            <span class="muted">Listed rents from Zillow, Redfin, Rent.com, Apartments.com, Realtor.com, Trulia, and other rental sites. These appear in Compare Rent on the public listing. The listing source is never included here.</span>
           </div>
           <div class="rent-compare-rows" data-rent-rows="${house.id}">
             ${rentComparisonRows(house)}

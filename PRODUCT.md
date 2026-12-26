@@ -20,7 +20,7 @@ Openporch Homes is a Florida and California residential rental listings site. Re
 
 ## Positioning
 
-Listings enter through Gemini address lookup (Zillow and public listing search), land in pending review, and only become public after an admin decision. Contact details and brand copy are live-editable from the admin dashboard.
+Listings enter through Gemini address lookup. Property details, photos, and 3D tour links come from the matching amh.com listing; Zillow, Redfin, Rent.com, Apartments.com, Realtor.com, Trulia, and similar sites are used only for rent price comparison. Lookups land in pending review and only become public after an admin decision. Contact details and brand copy are live-editable from the admin dashboard. The public site never names or compares against the listing source.
 
 ## Operating Context
 

@@ -843,8 +843,15 @@
     else setTimeout(finish, 240);
   }
 
+  function isListingSourceComparison(item) {
+    const hay = [item && item.source, item && item.url].filter(Boolean).join(" ").toLowerCase();
+    return /\bamh\b|amh homes|american homes 4 rent|ah4r|amh\.com/.test(hay);
+  }
+
   function rentComparisons(house) {
-    return Array.isArray(house && house.rent_comparisons) ? house.rent_comparisons.filter((item) => item && item.source && item.price != null) : [];
+    return Array.isArray(house && house.rent_comparisons)
+      ? house.rent_comparisons.filter((item) => item && item.source && item.price != null && !isListingSourceComparison(item))
+      : [];
   }
 
   function lowestOtherRent(house) {
