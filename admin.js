@@ -153,6 +153,7 @@
             <button class="btn btn-danger" type="button" data-discard="${house.id}">Discard</button>
           ` : `
             <button class="btn btn-secondary" type="button" data-toggle="${house.id}" data-status="${house.status}">${house.status === "public" ? "Delist" : "List Publicly"}</button>
+            <button class="btn btn-secondary" type="button" data-share="${house.id}">Share Listing</button>
             <button class="btn btn-danger" type="button" data-delete="${house.id}">Delete</button>
           `}
         </div>
@@ -545,6 +546,7 @@
     const discard = event.target.closest("[data-discard]");
     const toggle = event.target.closest("[data-toggle]");
     const del = event.target.closest("[data-delete]");
+    const share = event.target.closest("[data-share]");
     const cover = event.target.closest("[data-cover]");
     const move = event.target.closest("[data-move]");
     const delphoto = event.target.closest("[data-delphoto]");
@@ -574,6 +576,7 @@
         await api("/api/admin/houses/" + del.getAttribute("data-delete"), { method: "DELETE" });
         loadHouses();
       }
+      if (share) openShareListing(share.getAttribute("data-share"));
       if (cover) {
         const houseId = cover.getAttribute("data-cover");
         await api("/api/admin/houses/" + houseId + "/photos", { method: "PUT", body: JSON.stringify({ cover_id: cover.getAttribute("data-photo") }) });
@@ -697,6 +700,51 @@
     const hasUrl = /^https?:\/\//i.test(input.value.trim());
     toggle.disabled = !hasUrl;
     toggle.checked = hasUrl;
+  });
+
+  function publicSiteUrl() {
+    if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+      return location.origin + "/index.html";
+    }
+    return "https://quantumprotect.github.io/openporch-homes/";
+  }
+
+  function shareUrlFor(houseId) {
+    return API + "/share/" + houseId + "?site=" + encodeURIComponent(publicSiteUrl());
+  }
+
+  function openShareListing(houseId) {
+    const house = [...state.houses, ...state.pending].find((item) => item.id === houseId);
+    if (!house) return;
+    if (house.status !== "public") {
+      alert("Publish this house before sharing it. Social previews only work for public listings.");
+      return;
+    }
+    const photos = house.photos || [];
+    const image = photos[0] ? photoUrl(photos[0].url) : "";
+    const rent = house.rent_price == null ? "Rent on request" : ("$" + Number(house.rent_price).toLocaleString() + "/mo");
+    $("share-preview").innerHTML = `
+      ${image ? `<img src="${image}" alt="">` : `<div class="muted">No images found</div>`}
+      <strong>${escapeHtml(house.title || house.address)}</strong>
+      <div>${escapeHtml(rent)} · ${house.beds ?? "–"} bd · ${house.baths ?? "–"} ba · ${house.sqft ? house.sqft + " sqft" : "Sqft n/a"}</div>
+      <div class="muted">${escapeHtml([house.city, house.neighborhood].filter(Boolean).join(" · "))}</div>
+    `;
+    $("share-link").value = shareUrlFor(houseId);
+    $("share-status").hidden = true;
+    $("share-modal").hidden = false;
+  }
+
+  $("share-close").addEventListener("click", () => { $("share-modal").hidden = true; });
+  $("share-copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("share-link").value);
+      $("share-status").hidden = false;
+    } catch (_err) {
+      $("share-link").select();
+    }
+  });
+  $("share-open").addEventListener("click", () => {
+    window.open($("share-link").value, "_blank", "noopener");
   });
 
   $("house-search").addEventListener("input", loadHouses);

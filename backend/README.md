@@ -65,3 +65,5 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - Existing SQLite databases gain a `view_count` column automatically on startup.
 - Existing SQLite databases also gain a `virtual_tour_enabled` column. Houses with a valid `http(s)` virtual tour URL are enabled; houses without a tour link stay off.
 - Import and Gemini lookup download `PRIMARY_IMAGE_URL` / `ALL_IMAGE_URLS` into local uploads. Failed or missing image URLs do not block house creation; Admin shows **No images found** so photos can be added later.
+- Set `PUBLIC_SITE_URL` to the live frontend origin, for example `https://quantumprotect.github.io/openporch-homes/`. Share links are served from the API at `/share/<house_id>` so Facebook and other crawlers can read Open Graph tags. Human visitors are sent on to `PUBLIC_SITE_URL?house=<house_id>`.
+- New public account endpoints: `/api/users/signup`, `/api/users/login`, `/api/users/logout`, `/api/users/me`, `/api/users/saved-houses`.

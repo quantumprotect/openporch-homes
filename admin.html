@@ -258,6 +258,23 @@
     </main>
   </div>
 
+  <div class="modal-admin" id="share-modal" hidden>
+    <div class="card share-card">
+      <div class="row" style="justify-content:space-between">
+        <strong>Share Listing</strong>
+        <button class="btn btn-secondary" type="button" id="share-close">Close</button>
+      </div>
+      <p class="lead">This link includes the house title, rent, beds, baths, square footage, city, and the first/cover photo for Facebook and other social previews.</p>
+      <div class="share-preview" id="share-preview"></div>
+      <label class="field"><span>Share link</span><input id="share-link" readonly></label>
+      <div class="row">
+        <button class="btn btn-primary" type="button" id="share-copy">Copy Link</button>
+        <button class="btn btn-secondary" type="button" id="share-open">Open</button>
+      </div>
+      <p class="ok" id="share-status" hidden>Link copied.</p>
+    </div>
+  </div>
+
   <script src="config.js"></script>
   <script src="admin.js"></script>
 </body>

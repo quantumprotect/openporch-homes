@@ -193,6 +193,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
   font-size: 0.78rem;
   font-weight: 700;
 }
+[hidden] { display: none !important; }
+.modal-admin {
+  position: fixed;
+  inset: 0;
+  background: rgba(44, 33, 28, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 40;
+}
+.share-card { width: min(560px, 100%); }
+.share-preview { display: grid; gap: 8px; margin: 12px 0; }
+.share-preview img { width: 100%; max-height: 240px; object-fit: cover; border-radius: 12px; background: #efe3d2; }
 .thumb-empty {
   display: grid;
   place-items: center;

@@ -4,6 +4,9 @@
   const CHAT_KEY = "openporch_chat_token";
   const RENTER_TOKEN_KEY = "openporch_renter_token";
   const RENTER_USER_KEY = "openporch_renter_user";
+  const USER_TOKEN_KEY = "openporch_user_token";
+  const USER_KEY = "openporch_user";
+  const PENDING_SAVE_KEY = "openporch_pending_save";
   const VISIT_KEY = "openporch_visit_tracked";
   const FALLBACK_PHOTO = "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80";
   const AREAS = [
@@ -28,6 +31,9 @@
     chatTimer: null,
     renter: JSON.parse(localStorage.getItem(RENTER_USER_KEY) || "null"),
     renterToken: localStorage.getItem(RENTER_TOKEN_KEY) || "",
+    user: JSON.parse(localStorage.getItem(USER_KEY) || "null"),
+    userToken: localStorage.getItem(USER_TOKEN_KEY) || "",
+    pendingSave: JSON.parse(sessionStorage.getItem(PENDING_SAVE_KEY) || "null"),
     robot: { challengeId: "", answer: "", passed: false },
     pendingVerifyEmail: "",
     resendTimer: null,
@@ -53,16 +59,18 @@
     return API + path;
   }
 
-  function authHeaders(extra = {}) {
+  function authHeaders(path, extra = {}) {
     const headers = { "Content-Type": "application/json", ...extra };
-    if (state.renterToken) headers.Authorization = "Bearer " + state.renterToken;
+    if (path.startsWith("/api/renter") && state.renterToken) headers.Authorization = "Bearer " + state.renterToken;
+    else if (state.userToken) headers.Authorization = "Bearer " + state.userToken;
+    else if (state.renterToken) headers.Authorization = "Bearer " + state.renterToken;
     return headers;
   }
 
   async function api(path, options = {}) {
     const res = await fetch(API + path, {
       ...options,
-      headers: authHeaders(options.headers || {}),
+      headers: authHeaders(path, options.headers || {}),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -77,6 +85,105 @@
   function saveFavorites() {
     localStorage.setItem(FAV_KEY, JSON.stringify([...state.favorites]));
     $("saved-count").textContent = String(state.favorites.size);
+  }
+
+  function isSignedIn() {
+    return Boolean((state.user && state.userToken) || (state.renter && state.renterToken));
+  }
+
+  function rememberPendingSave(houseId, keepDetail) {
+    state.pendingSave = { houseId, keepDetail: Boolean(keepDetail) };
+    sessionStorage.setItem(PENDING_SAVE_KEY, JSON.stringify(state.pendingSave));
+  }
+
+  function clearPendingSave() {
+    state.pendingSave = null;
+    sessionStorage.removeItem(PENDING_SAVE_KEY);
+  }
+
+  function setUser(user, token) {
+    state.user = user;
+    state.userToken = token || "";
+    if (user && token) {
+      localStorage.setItem(USER_TOKEN_KEY, token);
+      localStorage.setItem(USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(USER_TOKEN_KEY);
+      localStorage.removeItem(USER_KEY);
+    }
+    renderAuthChrome();
+  }
+
+  async function loadSavedHouses() {
+    if (!isSignedIn()) {
+      state.favorites = new Set();
+      saveFavorites();
+      return;
+    }
+    try {
+      const data = await api("/api/users/saved-houses");
+      state.favorites = new Set(data.ids || []);
+      saveFavorites();
+    } catch (_err) {
+      state.favorites = new Set();
+      saveFavorites();
+    }
+  }
+
+  function showSaveAuth(tab) {
+    openOverlay($("save-auth-modal"));
+    $("save-login-form").hidden = tab !== "login";
+    $("save-signup-form").hidden = tab !== "signup";
+    $("save-auth-tab-login").setAttribute("aria-pressed", String(tab === "login"));
+    $("save-auth-tab-signup").setAttribute("aria-pressed", String(tab === "signup"));
+  }
+
+  async function finishPendingSave() {
+    const pending = state.pendingSave;
+    clearPendingSave();
+    closeOverlay($("save-auth-modal"));
+    await loadSavedHouses();
+    if (!pending || !pending.houseId) {
+      renderListings();
+      return;
+    }
+    if (!state.favorites.has(pending.houseId)) {
+      await api("/api/users/saved-houses", { method: "POST", body: JSON.stringify({ house_id: pending.houseId }) });
+      state.favorites.add(pending.houseId);
+      saveFavorites();
+    }
+    renderListings();
+    const house = state.houses.find((item) => item.id === pending.houseId) || state.detail;
+    if (pending.keepDetail && house) openDetail(house);
+    else if (state.detail && state.detail.id === pending.houseId) renderDetail();
+  }
+
+  async function toggleSave(houseId) {
+    const house = state.houses.find((item) => item.id === houseId) || (state.detail && state.detail.id === houseId ? state.detail : null);
+    if (!house) return;
+    const keepDetail = Boolean(state.detail && state.detail.id === houseId && !$("detail-modal").hidden);
+    if (!isSignedIn()) {
+      rememberPendingSave(houseId, keepDetail || Boolean(state.detail && state.detail.id === houseId));
+      showSaveAuth("login");
+      return;
+    }
+    if (state.favorites.has(houseId)) {
+      await api("/api/users/saved-houses/" + houseId, { method: "DELETE" });
+      state.favorites.delete(houseId);
+    } else {
+      await api("/api/users/saved-houses", { method: "POST", body: JSON.stringify({ house_id: houseId }) });
+      state.favorites.add(houseId);
+    }
+    saveFavorites();
+    renderListings();
+    if (state.detail && state.detail.id === houseId) renderDetail();
+  }
+
+  function openDeepLinkedHouse() {
+    const houseId = new URLSearchParams(location.search).get("house");
+    if (!houseId) return;
+    const house = state.houses.find((item) => item.id === houseId);
+    if (house) openDetail(house);
   }
 
   function applySettings(settings) {
@@ -209,7 +316,7 @@
       <div class="card-media">
         ${cardMedia(house)}
         ${badges(house)}
-        <button class="heart" type="button" data-fav="${house.id}" aria-pressed="${saved}" aria-label="Save home">${saved ? "♥" : "♡"}</button>
+        <button class="heart" type="button" data-fav="${house.id}" aria-pressed="${saved}" aria-label="${saved ? "Saved" : "Save"}">${saved ? "Saved" : "Save"}</button>
       </div>
       <div class="card-body">
         <div class="price">${money(house.rent_price)}<span class="meta"> / month</span></div>
@@ -486,6 +593,7 @@
           <div class="phone-reveal" data-phone-house="${house.id}" data-prominent="1"></div>
         </div>
         <div class="detail-actions">
+          <button class="btn btn-secondary" type="button" data-fav="${house.id}" aria-pressed="${state.favorites.has(house.id)}">${state.favorites.has(house.id) ? "Saved" : "Save"}</button>
           ${house.has_virtual_tour ? `<a class="btn btn-primary" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener">Open Virtual Tour</a>` : ""}
           <a class="btn btn-secondary" href="${mapsLink(house)}" target="_blank" rel="noopener">Google Maps</a>
           <button class="btn btn-primary" type="button" id="detail-apply">Apply Now</button>
@@ -552,10 +660,10 @@
   }
 
   function renderAuthChrome() {
-    const signedIn = Boolean(state.renter && state.renterToken);
+    const signedIn = isSignedIn();
     $("nav-auth").hidden = signedIn;
     $("renter-chip").hidden = !signedIn;
-    $("renter-name").textContent = signedIn ? state.renter.full_name : "";
+    $("renter-name").textContent = signedIn ? ((state.renter && state.renter.full_name) || (state.user && state.user.email) || "Account") : "";
   }
 
   function prefillRenterForms() {
@@ -727,6 +835,14 @@
       applyCatalog([], []);
     }
 
+    if (state.userToken) {
+      try {
+        const me = await api("/api/users/me");
+        setUser(me.user, state.userToken);
+      } catch (_err) {
+        setUser(null, "");
+      }
+    }
     if (state.renterToken) {
       try {
         const me = await api("/api/renter/me");
@@ -737,6 +853,9 @@
     } else {
       renderAuthChrome();
     }
+    await loadSavedHouses();
+    renderListings();
+    openDeepLinkedHouse();
     trackVisit();
     bindImages(document);
   }
@@ -827,13 +946,7 @@
     const fav = event.target.closest("[data-fav]");
     if (fav) {
       event.stopPropagation();
-      const id = fav.getAttribute("data-fav");
-      if (state.favorites.has(id)) state.favorites.delete(id);
-      else state.favorites.add(id);
-      saveFavorites();
-      renderListings();
-      const next = document.querySelector(`[data-fav="${CSS.escape(id)}"]`);
-      if (next) next.classList.add("is-pop");
+      toggleSave(fav.getAttribute("data-fav")).catch((err) => alert(err.message));
       return;
     }
     const phoneBtn = event.target.closest("[data-phone-view]");
@@ -958,7 +1071,16 @@
   $("nav-auth").addEventListener("click", () => showAuth("login"));
   $("auth-tab-login").addEventListener("click", () => showAuth("login"));
   $("auth-tab-register").addEventListener("click", () => showAuth("register"));
-  $("nav-signout").addEventListener("click", () => setRenter(null, ""));
+  $("nav-signout").addEventListener("click", async () => {
+    try {
+      if (state.userToken || state.renterToken) await api("/api/users/logout", { method: "POST", body: "{}" });
+    } catch (_err) { /* still clear local session */ }
+    setUser(null, "");
+    setRenter(null, "");
+    state.favorites = new Set();
+    saveFavorites();
+    renderListings();
+  });
 
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -968,6 +1090,11 @@
       const data = await api("/api/renter/login", { method: "POST", body: JSON.stringify(Object.fromEntries(form.entries())) });
       setRenter(data.user, data.token);
       closeOverlay($("auth-modal"));
+      if (state.pendingSave) await finishPendingSave();
+      else {
+        await loadSavedHouses();
+        renderListings();
+      }
       trackVisit();
     } catch (err) {
       if (err.data && err.data.needs_verification) {
@@ -1034,6 +1161,11 @@
       }
       setRenter(data.user, data.token);
       closeOverlay($("auth-modal"));
+      if (state.pendingSave) await finishPendingSave();
+      else {
+        await loadSavedHouses();
+        renderListings();
+      }
       trackVisit();
     } catch (err) {
       $("register-error").hidden = false;
@@ -1052,6 +1184,11 @@
       });
       setRenter(data.user, data.token);
       closeOverlay($("auth-modal"));
+      if (state.pendingSave) await finishPendingSave();
+      else {
+        await loadSavedHouses();
+        renderListings();
+      }
       trackVisit();
     } catch (err) {
       $("verify-error").hidden = false;
@@ -1142,11 +1279,58 @@
     else if (!$("chat-panel").hidden) closeChat();
     else closeMobileNav();
   });
-  $("saved-link").addEventListener("click", () => {
-    state.filters.saved = true;
-    document.querySelector('[data-filter="saved"]').setAttribute("aria-pressed", "true");
-    renderListings();
-    document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+  $("saved-link").addEventListener("click", async () => {
+    if (!isSignedIn()) {
+      rememberPendingSave("", false);
+      showSaveAuth("login");
+      return;
+    }
+    await loadSavedHouses();
+    const houses = state.houses.filter((house) => state.favorites.has(house.id));
+    $("saved-list").innerHTML = houses.map((house) => `<article class="saved-item">
+      <strong>${escapeHtml(house.title || house.address)}</strong>
+      <div class="muted">${escapeHtml([house.city, money(house.rent_price)].filter(Boolean).join(" · "))}</div>
+      <button class="btn btn-secondary" type="button" data-open-saved="${house.id}">View house</button>
+    </article>`).join("") || `<p class="muted">No saved houses yet.</p>`;
+    openOverlay($("saved-modal"));
+  });
+  $("saved-close").addEventListener("click", () => closeOverlay($("saved-modal")));
+  $("save-auth-close").addEventListener("click", () => {
+    clearPendingSave();
+    closeOverlay($("save-auth-modal"));
+  });
+  $("save-auth-tab-login").addEventListener("click", () => showSaveAuth("login"));
+  $("save-auth-tab-signup").addEventListener("click", () => showSaveAuth("signup"));
+  $("save-login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("save-login-error").hidden = true;
+    try {
+      const data = await api("/api/users/login", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.target).entries())) });
+      setUser(data.user, data.token);
+      await finishPendingSave();
+    } catch (err) {
+      $("save-login-error").hidden = false;
+      $("save-login-error").textContent = err.message;
+    }
+  });
+  $("save-signup-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("save-signup-error").hidden = true;
+    try {
+      const data = await api("/api/users/signup", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.target).entries())) });
+      setUser(data.user, data.token);
+      await finishPendingSave();
+    } catch (err) {
+      $("save-signup-error").hidden = false;
+      $("save-signup-error").textContent = err.message;
+    }
+  });
+  $("saved-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-open-saved]");
+    if (!button) return;
+    const house = state.houses.find((item) => item.id === button.getAttribute("data-open-saved"));
+    closeOverlay($("saved-modal"));
+    if (house) openDetail(house);
   });
   $("nav-chat").addEventListener("click", () => openChat(null));
   $("contact-chat").addEventListener("click", () => openChat(null));

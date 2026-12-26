@@ -25,11 +25,13 @@ from email.mime.text import MIMEText
 from functools import wraps
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from html import escape as html_escape
+from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
-from flask import Flask, g, jsonify, request, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_from_directory
 from flask_cors import CORS
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from rental_report import (
     ReportParseError,
@@ -618,6 +620,7 @@ def create_app(test_config=None):
         GEMINI_TIMEOUT_SECONDS=int(os.environ.get("GEMINI_TIMEOUT_SECONDS") or str(GEMINI_TIMEOUT_SECONDS)),
         GEMINI_MAX_OUTPUT_TOKENS=int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS") or str(GEMINI_MAX_OUTPUT_TOKENS)),
         CORS_ORIGINS=os.environ.get("CORS_ORIGINS") or "*",
+        PUBLIC_SITE_URL=(os.environ.get("PUBLIC_SITE_URL") or "https://quantumprotect.github.io/openporch-homes/").rstrip("/") + "/",
         TESTING=False,
         MAX_CONTENT_LENGTH=MAX_REPORT_BYTES + (MAX_IMAGE_BYTES * 4),
     )
@@ -769,6 +772,22 @@ def create_app(test_config=None):
                 last_alert_at REAL NOT NULL DEFAULT 0,
                 last_renter_id TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS saved_houses (
+                user_id TEXT NOT NULL,
+                house_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, house_id)
+            );
+            CREATE TABLE IF NOT EXISTS revoked_tokens (
+                token_hash TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL
+            );
             """
         )
         for key, value in DEFAULT_SETTINGS.items():
@@ -855,6 +874,11 @@ def create_app(test_config=None):
                 if int(exp) < int(time.time()):
                     return None
                 return {"kind": "renter", "id": renter_id}
+            if payload.startswith("user:"):
+                _, user_id, exp = payload.split(":", 2)
+                if int(exp) < int(time.time()):
+                    return None
+                return {"kind": "user", "id": user_id}
             if int(payload) >= int(time.time()):
                 return {"kind": "admin"}
             return None
@@ -869,11 +893,50 @@ def create_app(test_config=None):
         header = request.headers.get("Authorization", "")
         return header[7:].strip() if header.lower().startswith("bearer ") else ""
 
+    def token_revoked(token):
+        if not token:
+            return False
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        row = db().execute("SELECT expires_at FROM revoked_tokens WHERE token_hash = ?", (digest,)).fetchone()
+        if not row:
+            return False
+        if int(row["expires_at"] or 0) < int(time.time()):
+            db().execute("DELETE FROM revoked_tokens WHERE token_hash = ?", (digest,))
+            db().commit()
+            return False
+        return True
+
     def current_renter():
-        parsed = parse_token(bearer_token())
+        token = bearer_token()
+        if token_revoked(token):
+            return None
+        parsed = parse_token(token)
         if not parsed or parsed.get("kind") != "renter":
             return None
         return db().execute("SELECT * FROM renters WHERE id = ?", (parsed["id"],)).fetchone()
+
+    def current_user():
+        token = bearer_token()
+        if token_revoked(token):
+            return None
+        parsed = parse_token(token)
+        if not parsed or parsed.get("kind") != "user":
+            return None
+        return db().execute("SELECT * FROM users WHERE id = ?", (parsed["id"],)).fetchone()
+
+    def current_saver_id():
+        user = current_user()
+        if user:
+            return "user:" + user["id"]
+        renter = current_renter()
+        if renter:
+            return "renter:" + renter["id"]
+        return ""
+
+    def user_public(row):
+        if not row:
+            return None
+        return {"id": row["id"], "email": row["email"], "created_at": row["created_at"]}
 
     def renter_public(row):
         if not row:
@@ -2971,6 +3034,253 @@ def create_app(test_config=None):
         if not renter:
             return json_error("Authentication required.", 401)
         return jsonify({"ok": True, "user": renter_public(renter)})
+
+    def require_saver(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            if not current_saver_id():
+                return json_error("Sign in to save houses.", 401)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    def public_house_or_404(house_id):
+        row = house_row(house_id)
+        if not row or row["status"] != "public":
+            return None
+        return public_house(row)
+
+    def request_origin():
+        proto = request.headers.get("X-Forwarded-Proto") or request.scheme or "https"
+        host = request.headers.get("X-Forwarded-Host") or request.host
+        return f"{proto}://{host}".rstrip("/")
+
+    def absolute_media_url(path):
+        text = as_text(path)
+        if not text:
+            return ""
+        if text.startswith("https://") or text.startswith("http://"):
+            return text
+        if not text.startswith("/"):
+            text = "/" + text
+        return request_origin() + text
+
+    def public_site_url(override=""):
+        candidate = as_text(override) or app.config.get("PUBLIC_SITE_URL") or ""
+        parsed = urlparse(candidate)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return candidate.split("#", 1)[0]
+        return "https://quantumprotect.github.io/openporch-homes/"
+
+    def house_share_copy(house):
+        title = house.get("title") or house.get("address") or "California rental"
+        rent = house.get("rent_price")
+        rent_text = f"${int(rent):,}/mo" if rent is not None else "Rent on request"
+        def count_label(value, suffix):
+            if value is None or value == "":
+                return "– " + suffix
+            number = float(value)
+            shown = str(int(number)) if number.is_integer() else str(number)
+            return shown + " " + suffix
+
+        bits = [
+            rent_text,
+            count_label(house.get("beds"), "bd"),
+            count_label(house.get("baths"), "ba"),
+        ]
+        if house.get("sqft"):
+            bits.append(f"{int(house['sqft'])} sqft")
+        place = ", ".join(part for part in [house.get("city"), house.get("neighborhood")] if part)
+        if place:
+            bits.append(place)
+        description = " · ".join(bits)
+        address = ", ".join(part for part in [house.get("address"), house.get("city"), house.get("state"), house.get("zip_code")] if part)
+        return title, description, address
+
+    def saved_house_rows(owner_id):
+        rows = db().execute(
+            """
+            SELECT houses.* FROM saved_houses
+            JOIN houses ON houses.id = saved_houses.house_id
+            WHERE saved_houses.user_id = ? AND houses.status = 'public'
+            ORDER BY saved_houses.created_at DESC
+            """,
+            (owner_id,),
+        ).fetchall()
+        return [public_house(row) for row in rows]
+
+    @app.post("/api/users/signup")
+    def user_signup():
+        payload = request.get_json(silent=True) or {}
+        email = as_text(payload.get("email")).lower()
+        password = as_text(payload.get("password"))
+        if not email or not password:
+            return json_error("Email and password are required.")
+        if not EMAIL_RE.match(email):
+            return json_error("Enter a valid email address.")
+        if len(password) < 8:
+            return json_error("Password must be at least 8 characters.")
+        existing = db().execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        if existing:
+            return json_error("An account with that email already exists.", 409)
+        user_id = uuid.uuid4().hex
+        db().execute(
+            "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+            (user_id, email, generate_password_hash(password), utc_now()),
+        )
+        db().commit()
+        user = db().execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        token, exp = sign_token("user", user_id)
+        LOG.info("user signup user_id=%s", user_id)
+        return jsonify({"ok": True, "user": user_public(user), "token": token, "expires_at": exp}), 201
+
+    @app.post("/api/users/login")
+    def user_login():
+        payload = request.get_json(silent=True) or {}
+        email = as_text(payload.get("email")).lower()
+        password = as_text(payload.get("password"))
+        user = db().execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if not user or not check_password_hash(user["password_hash"], password):
+            return json_error("Invalid email or password.", 401)
+        token, exp = sign_token("user", user["id"])
+        return jsonify({"ok": True, "user": user_public(user), "token": token, "expires_at": exp})
+
+    @app.post("/api/users/logout")
+    def user_logout():
+        token = bearer_token()
+        parsed = parse_token(token) if token else None
+        if token and parsed:
+            exp = int(time.time()) + TOKEN_TTL_SECONDS
+            db().execute(
+                "INSERT OR REPLACE INTO revoked_tokens(token_hash, expires_at) VALUES (?, ?)",
+                (hashlib.sha256(token.encode("utf-8")).hexdigest(), exp),
+            )
+            db().commit()
+        return jsonify({"ok": True})
+
+    @app.get("/api/users/me")
+    def user_me():
+        user = current_user()
+        if user:
+            return jsonify({"ok": True, "user": user_public(user), "kind": "user"})
+        renter = current_renter()
+        if renter:
+            return jsonify({"ok": True, "user": renter_public(renter), "kind": "renter"})
+        return json_error("Authentication required.", 401)
+
+    @app.get("/api/users/saved-houses")
+    @require_saver
+    def list_saved_houses():
+        houses = saved_house_rows(current_saver_id())
+        return jsonify({"ok": True, "houses": houses, "ids": [house["id"] for house in houses], "count": len(houses)})
+
+    @app.post("/api/users/saved-houses")
+    @require_saver
+    def add_saved_house():
+        payload = request.get_json(silent=True) or {}
+        house_id = as_text(payload.get("house_id"))
+        house = public_house_or_404(house_id)
+        if not house:
+            return json_error("Listing not found.", 404)
+        db().execute(
+            "INSERT OR IGNORE INTO saved_houses(user_id, house_id, created_at) VALUES (?, ?, ?)",
+            (current_saver_id(), house_id, utc_now()),
+        )
+        db().commit()
+        houses = saved_house_rows(current_saver_id())
+        return jsonify({"ok": True, "saved": True, "house": house, "ids": [item["id"] for item in houses]}), 201
+
+    @app.delete("/api/users/saved-houses/<house_id>")
+    @require_saver
+    def remove_saved_house(house_id):
+        db().execute(
+            "DELETE FROM saved_houses WHERE user_id = ? AND house_id = ?",
+            (current_saver_id(), house_id),
+        )
+        db().commit()
+        houses = saved_house_rows(current_saver_id())
+        return jsonify({"ok": True, "saved": False, "ids": [item["id"] for item in houses]})
+
+    @app.get("/share/<house_id>")
+    def share_listing(house_id):
+        house = public_house_or_404(house_id)
+        if not house:
+            return Response("Listing not found.", status=404, mimetype="text/plain")
+        title, description, address = house_share_copy(house)
+        photos = house.get("photos") or []
+        image_path = ""
+        if photos:
+            image_path = photos[0].get("url") or ""
+        elif house.get("cover_url"):
+            image_path = house.get("cover_url")
+        image_url = absolute_media_url(image_path)
+        share_url = request_origin() + f"/share/{quote(house_id)}"
+        site = public_site_url(request.args.get("site"))
+        listing_base = site.split("?", 1)[0]
+        joiner = "&" if "?" in site else "?"
+        if listing_base.endswith(".html") or listing_base.endswith("/"):
+            listing_url = listing_base + "?house=" + quote(house_id)
+        else:
+            listing_url = listing_base.rstrip("/") + "/?house=" + quote(house_id)
+        if "?" in site and "house=" not in site:
+            listing_url = site + joiner + "house=" + quote(house_id)
+        safe_title = html_escape(title)
+        safe_description = html_escape(description)
+        safe_address = html_escape(address)
+        safe_image = html_escape(image_url)
+        safe_share = html_escape(share_url)
+        safe_listing = html_escape(listing_url)
+        image_tags = ""
+        if image_url:
+            image_tags = (
+                f'<meta property="og:image" content="{safe_image}">\n'
+                f'<meta name="twitter:image" content="{safe_image}">\n'
+            )
+        image_html = (
+            f'<img src="{safe_image}" alt="{safe_title}">'
+            if image_url
+            else "<p>No listing photo yet.</p>"
+        )
+        html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{safe_title} · Openporch Homes</title>
+  <meta name="description" content="{safe_description}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{safe_title}">
+  <meta property="og:description" content="{safe_description}">
+  {image_tags}<meta property="og:url" content="{safe_share}">
+  <meta property="og:site_name" content="Openporch Homes">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{safe_title}">
+  <meta name="twitter:description" content="{safe_description}">
+  <link rel="canonical" href="{safe_share}">
+  <style>
+    body {{ margin: 0; font-family: "Source Sans 3", system-ui, sans-serif; background: #F6EFE4; color: #2C211C; }}
+    main {{ max-width: 720px; margin: 0 auto; padding: 24px; }}
+    img {{ width: 100%; border-radius: 16px; background: #efe3d2; }}
+    a {{ color: #9E3F2C; font-weight: 700; }}
+  </style>
+  <script>
+    window.location.replace({json.dumps(listing_url)});
+  </script>
+</head>
+<body>
+  <main>
+    <p>Openporch Homes</p>
+    <h1>{safe_title}</h1>
+    <p>{safe_address}</p>
+    <p>{safe_description}</p>
+    {image_html}
+    <p><a href="{safe_listing}">View this listing</a></p>
+  </main>
+</body>
+</html>
+"""
+        LOG.info("share page house_id=%s image=%s", house_id, bool(image_url))
+        return Response(html, mimetype="text/html; charset=utf-8")
 
     return app
 

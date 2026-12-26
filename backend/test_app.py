@@ -1518,6 +1518,98 @@ class PacificCrestTests(unittest.TestCase):
         stats = self.client.get("/api/admin/stats", headers=self.auth(fresh.get_json()["token"]))
         self.assertEqual(stats.status_code, 200)
 
+    def test_user_signup_login_and_saved_houses(self):
+        house_id = self._publish_house(title="Save Me House", address="15 Save St", city="Oakland")
+        denied = self.client.post("/api/users/saved-houses", json={"house_id": house_id})
+        self.assertEqual(denied.status_code, 401)
+        short = self.client.post("/api/users/signup", json={"email": "saver@example.com", "password": "short"})
+        self.assertEqual(short.status_code, 400)
+        created = self.client.post("/api/users/signup", json={"email": "saver@example.com", "password": "save-pass-1"})
+        self.assertEqual(created.status_code, 201, created.get_json())
+        token = created.get_json()["token"]
+        me = self.client.get("/api/users/me", headers=self.auth(token))
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.get_json()["user"]["email"], "saver@example.com")
+        saved = self.client.post("/api/users/saved-houses", headers=self.auth(token), json={"house_id": house_id})
+        self.assertEqual(saved.status_code, 201, saved.get_json())
+        listed = self.client.get("/api/users/saved-houses", headers=self.auth(token)).get_json()
+        self.assertEqual(listed["ids"], [house_id])
+        removed = self.client.delete("/api/users/saved-houses/" + house_id, headers=self.auth(token))
+        self.assertEqual(removed.status_code, 200)
+        self.assertEqual(removed.get_json()["ids"], [])
+        login = self.client.post("/api/users/login", json={"email": "saver@example.com", "password": "save-pass-1"})
+        self.assertEqual(login.status_code, 200)
+        logout = self.client.post("/api/users/logout", headers=self.auth(login.get_json()["token"]))
+        self.assertEqual(logout.status_code, 200)
+        after = self.client.get("/api/users/me", headers=self.auth(login.get_json()["token"]))
+        self.assertEqual(after.status_code, 401)
+
+    def test_share_page_includes_open_graph_and_first_image(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Share Villa",
+                "address": "88 Willow St",
+                "city": "San Jose",
+                "zip_code": "95125",
+                "rent_price": 4200,
+                "beds": 3,
+                "baths": 2,
+                "sqft": 1450,
+                "status": "delisted",
+            },
+        )
+        house_id = created.get_json()["house"]["id"]
+        upload = self.client.post(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            data={
+                "photos": [
+                    (io.BytesIO(TINY_PNG), "cover.png"),
+                    (io.BytesIO(TINY_PNG), "second.png"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        photos = upload.get_json()["house"]["photos"]
+        self.client.put(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            json={"order": [photos[1]["id"], photos[0]["id"]]},
+        )
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+        public = self.client.get("/api/houses/" + house_id).get_json()["house"]
+        first = public["photos"][0]
+        self.assertTrue(first["cover"])
+        self.assertEqual(public["cover_url"], first["url"])
+        page = self.client.get("/share/" + house_id + "?site=https://example.com/openporch/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("text/html", page.content_type)
+        html = page.get_data(as_text=True)
+        self.assertIn('property="og:type" content="website"', html)
+        self.assertIn('property="og:title" content="Share Villa"', html)
+        self.assertIn("$4,200/mo", html)
+        self.assertIn("3 bd", html)
+        self.assertIn("2 ba", html)
+        self.assertIn("1450 sqft", html)
+        self.assertIn("San Jose", html)
+        self.assertIn('property="og:image" content="http://localhost' + first["url"] + '"', html)
+        self.assertIn('name="twitter:card" content="summary_large_image"', html)
+        self.assertIn('name="twitter:image"', html)
+        self.assertIn("window.location.replace", html)
+        self.assertIn("https://example.com/openporch/?house=" + house_id, html)
+        local = self.client.get("/share/" + house_id + "?site=http://127.0.0.1:8000/index.html")
+        self.assertIn("http://127.0.0.1:8000/index.html?house=" + house_id, local.get_data(as_text=True))
+        self.assertNotIn("http-equiv=\"refresh\"", html)
+        missing = self.client.get("/share/does-not-exist")
+        self.assertEqual(missing.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
