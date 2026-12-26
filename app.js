@@ -627,6 +627,17 @@
     });
   }
 
+  function setInputValue(id, value) {
+    const node = $(id);
+    if (!node || document.activeElement === node) return;
+    if (node.value !== String(value ?? "")) node.value = value ?? "";
+  }
+
+  function syncSearchClear() {
+    const clear = $("q-clear");
+    if (clear) clear.hidden = !state.filters.q;
+  }
+
   function syncAreaControls() {
     const areas = visibleAreas();
     if (state.filters.area && !areas.some((area) => area.id === state.filters.area)) {
@@ -645,16 +656,13 @@
       const node = $(id);
       if (node) node.value = state.filters.state;
     });
+    setInputValue("q", state.filters.q);
+    setInputValue("dq", state.filters.q);
+    syncSearchClear();
     const stateChips = `<button class="chip" type="button" data-state="" aria-pressed="${!state.filters.state}">All States</button>` + STATES.map((item) =>
       `<button class="chip" type="button" data-state="${item.id}" aria-pressed="${state.filters.state === item.id}">${escapeHtml(item.name)}</button>`
     ).join("");
     if ($("hero-state-chips")) $("hero-state-chips").innerHTML = stateChips;
-    if ($("state-filters")) $("state-filters").innerHTML = stateChips;
-    const chips = areas.map((area) =>
-      `<button class="chip" type="button" data-area="${area.id}" aria-pressed="${state.filters.area === area.id}">${escapeHtml(area.name)}</button>`
-    ).join("");
-    $("hero-area-chips").innerHTML = `<button class="chip" type="button" data-area="" aria-pressed="${!state.filters.area}">All areas</button>` + chips;
-    $("area-filters").innerHTML = `<button class="chip" type="button" data-area="" aria-pressed="${!state.filters.area}">All areas</button>` + chips;
   }
 
   function showcaseModeOn() {
@@ -753,34 +761,107 @@
   }
 
   function readFiltersFromHero() {
-    state.filters.q = $("q").value.trim();
-    state.filters.state = $("state") ? $("state").value : "";
-    state.filters.area = $("area").value;
-    state.filters.min_rent = $("min_rent").value;
-    state.filters.max_rent = $("max_rent").value;
-    state.filters.beds = $("beds").value;
-    state.filters.baths = $("baths").value;
-    state.filters.property_type = $("property_type").value;
-    state.filters.sort = $("sort").value;
+    state.filters.q = $("q") ? $("q").value.trim() : "";
   }
 
-  function setArea(areaId) {
+  function applyQuery(query) {
+    state.filters.q = (query || "").trim();
+    setInputValue("q", state.filters.q);
+    setInputValue("dq", state.filters.q);
+    syncSearchClear();
+    renderListings();
+  }
+
+  function suggestionCatalog() {
+    const items = [];
+    const seen = new Set();
+    const seenLabels = new Set();
+    const add = (label, hint, value, kind) => {
+      const key = (kind + ":" + value).toLowerCase();
+      const labelKey = String(label || "").trim().toLowerCase();
+      if (!label || seen.has(key) || seenLabels.has(labelKey)) return;
+      seen.add(key);
+      seenLabels.add(labelKey);
+      items.push({ label, hint, value, kind });
+    };
+    STATES.forEach((item) => add(item.name, "State", item.id, "state"));
+    AREAS.forEach((area) => {
+      add(area.name, area.state === "FL" ? "Florida area" : "California area", area.id, "area");
+      area.cities.forEach((city) => add(city, area.name, city, "query"));
+    });
+    state.houses.forEach((house) => {
+      if (house.neighborhood) add(house.neighborhood, [house.city, house.state].filter(Boolean).join(", "), house.neighborhood, "query");
+      if (house.city) add(house.city, house.state || "City", house.city, "query");
+      if (house.zip_code) add(String(house.zip_code), [house.city, house.state].filter(Boolean).join(", "), String(house.zip_code), "query");
+      if (house.address) add(house.address, [house.city, house.zip_code].filter(Boolean).join(" · "), house.address, "query");
+    });
+    return items;
+  }
+
+  function matchingSuggestions(query) {
+    const needle = query.trim().toLowerCase();
+    if (needle.length < 1) return [];
+    return suggestionCatalog().filter((item) =>
+      [item.label, item.hint, item.value].join(" ").toLowerCase().includes(needle)
+    ).slice(0, 8);
+  }
+
+  function hideSuggestions() {
+    const box = $("hero-suggest");
+    const input = $("q");
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = "";
+    }
+    if (input) input.setAttribute("aria-expanded", "false");
+  }
+
+  function renderSuggestions() {
+    const box = $("hero-suggest");
+    const input = $("q");
+    if (!box || !input) return;
+    const matches = matchingSuggestions(input.value);
+    if (!matches.length) {
+      hideSuggestions();
+      return;
+    }
+    box.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    box.innerHTML = matches.map((item, index) => `
+      <button type="button" role="option" data-suggest-kind="${escapeHtml(item.kind)}" data-suggest-value="${escapeHtml(item.value)}" aria-selected="${index === 0 ? "true" : "false"}">
+        <strong>${escapeHtml(item.label)}</strong>
+        <span>${escapeHtml(item.hint)}</span>
+      </button>`).join("");
+  }
+
+  function applySuggestion(kind, value) {
+    hideSuggestions();
+    if (kind === "state") {
+      applyQuery("");
+      setStateFilter(value);
+      return;
+    }
+    if (kind === "area") {
+      applyQuery("");
+      setArea(value, false);
+      return;
+    }
+    applyQuery(value);
+  }
+
+  function setArea(areaId, scroll = true) {
     state.filters.area = areaId || "";
     const area = AREAS.find((item) => item.id === state.filters.area);
     if (area && area.state) state.filters.state = area.state;
-    if ($("area")) $("area").value = state.filters.area;
-    if ($("state")) $("state").value = state.filters.state;
     renderListings();
     renderShowcase();
-    document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+    if (scroll) document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   }
 
   function setStateFilter(stateId) {
     state.filters.state = stateId || "";
     const area = AREAS.find((item) => item.id === state.filters.area);
     if (area && state.filters.state && area.state !== state.filters.state) state.filters.area = "";
-    if ($("state")) $("state").value = state.filters.state;
-    if ($("area")) $("area").value = state.filters.area;
     renderListings();
     renderShowcase();
   }
@@ -1329,10 +1410,15 @@
       openCompareRent(findHouseById(compareBtn.getAttribute("data-compare-rent")));
       return;
     }
+    const suggestBtn = event.target.closest("[data-suggest-kind]");
+    if (suggestBtn) {
+      applySuggestion(suggestBtn.getAttribute("data-suggest-kind"), suggestBtn.getAttribute("data-suggest-value"));
+      document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+      return;
+    }
     const stateBtn = event.target.closest("[data-state]");
     if (stateBtn) {
       setStateFilter(stateBtn.getAttribute("data-state"));
-      document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
       return;
     }
     const areaBtn = event.target.closest("[data-area]");
@@ -1387,15 +1473,51 @@
 
   $("search-form").addEventListener("submit", (event) => {
     event.preventDefault();
+    hideSuggestions();
     readFiltersFromHero();
     renderListings();
     document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   });
-  ["q", "state", "area", "min_rent", "max_rent", "beds", "baths", "property_type", "sort"].forEach((id) => {
-    if (!$(id)) return;
-    $(id).addEventListener("input", () => { readFiltersFromHero(); renderListings(); });
-    $(id).addEventListener("change", () => { readFiltersFromHero(); renderListings(); });
+  if ($("q")) {
+    $("q").addEventListener("input", () => {
+      readFiltersFromHero();
+      syncSearchClear();
+      renderSuggestions();
+      renderListings();
+    });
+    $("q").addEventListener("focus", () => renderSuggestions());
+    $("q").addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideSuggestions();
+    });
+  }
+  if ($("q-clear")) {
+    $("q-clear").addEventListener("click", () => {
+      applyQuery("");
+      hideSuggestions();
+      $("q").focus();
+    });
+  }
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".hero-search")) hideSuggestions();
   });
+  ["state", "area"].forEach((id) => {
+    if (!$(id)) return;
+    $(id).addEventListener("change", () => {
+      if (id === "state") setStateFilter($("state").value);
+      else setArea($("area").value, false);
+    });
+  });
+  if ($("dstate")) {
+    $("dstate").addEventListener("change", () => {
+      const nextState = $("dstate").value;
+      const areas = nextState ? AREAS.filter((area) => area.state === nextState) : AREAS;
+      const current = $("darea").value;
+      $("darea").innerHTML = `<option value="">All areas</option>` + areas.map((area) =>
+        `<option value="${area.id}">${escapeHtml(area.name)}</option>`
+      ).join("");
+      $("darea").value = areas.some((area) => area.id === current) ? current : "";
+    });
+  }
 
   $("filter-open").addEventListener("click", () => {
     $("dq").value = state.filters.q;
@@ -1421,15 +1543,6 @@
     state.filters.baths = $("dbaths").value;
     state.filters.property_type = $("dtype").value;
     state.filters.sort = $("dsort").value;
-    $("q").value = state.filters.q;
-    if ($("state")) $("state").value = state.filters.state;
-    $("area").value = state.filters.area;
-    $("min_rent").value = state.filters.min_rent;
-    $("max_rent").value = state.filters.max_rent;
-    $("beds").value = state.filters.beds;
-    $("baths").value = state.filters.baths;
-    $("property_type").value = state.filters.property_type;
-    $("sort").value = state.filters.sort;
     closeOverlay($("filter-drawer"));
     renderListings();
   });
