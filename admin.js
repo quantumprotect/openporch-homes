@@ -1,0 +1,411 @@
+(() => {
+  const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
+  const TOKEN_KEY = "openporch_admin_token";
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null };
+
+  const $ = (id) => document.getElementById(id);
+  const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
+
+  function escapeHtml(value) {
+    return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  }
+  function photoUrl(path) {
+    if (!path) return "";
+    if (path.startsWith("http")) return path;
+    return API + path;
+  }
+  async function api(path, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (!(options.body instanceof FormData)) headers["Content-Type"] = "application/json";
+    if (state.token) headers.Authorization = "Bearer " + state.token;
+    const res = await fetch(API + path, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      logout();
+      throw new Error("Please sign in again.");
+    }
+    if (!res.ok) throw new Error(data.error || "Request failed");
+    return data;
+  }
+
+  function showApp(loggedIn) {
+    $("login-screen").hidden = loggedIn;
+    $("app-shell").hidden = !loggedIn;
+  }
+
+  function logout() {
+    state.token = "";
+    localStorage.removeItem(TOKEN_KEY);
+    showApp(false);
+    if (state.chatTimer) clearInterval(state.chatTimer);
+  }
+
+  function setBadge(id, count) {
+    const node = $(id);
+    node.hidden = !count;
+    node.textContent = String(count);
+  }
+
+  async function refreshStats() {
+    const stats = await api("/api/admin/stats");
+    setBadge("badge-pending", stats.pending);
+    setBadge("badge-apps", stats.new_applications);
+    setBadge("badge-chat", stats.unread_chats);
+  }
+
+  function switchTab(tab) {
+    state.tab = tab;
+    document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
+      btn.setAttribute("aria-current", btn.getAttribute("data-tab") === tab ? "page" : "false");
+    });
+    document.querySelectorAll(".panel").forEach((panel) => { panel.hidden = true; });
+    $("panel-" + tab).hidden = false;
+    $("sidebar").classList.remove("open");
+    if (tab === "pending") loadPending();
+    if (tab === "houses") loadHouses();
+    if (tab === "applications") loadApps();
+    if (tab === "chat") loadThreads();
+    if (tab === "settings") loadSettings();
+  }
+
+  function fieldValue(house, field) {
+    if (field === "amenities") return (house.amenities || []).join(", ");
+    return house[field] == null ? "" : house[field];
+  }
+
+  function editorHtml(house, pending) {
+    const photos = house.photos || [];
+    return `<article class="item" data-house="${house.id}">
+      <div class="item-head">
+        <div>
+          <strong>${escapeHtml(house.title || house.address || "Untitled house")}</strong>
+          <div class="muted">${escapeHtml([house.address, house.city, house.status].filter(Boolean).join(" · "))}</div>
+        </div>
+        ${photos[0] ? `<img class="thumb" src="${photoUrl(photos[0].url)}" alt="">` : ""}
+      </div>
+      <form class="editor" data-edit="${house.id}">
+        ${HOUSE_FIELDS.map((field) => {
+          const full = ["description", "amenities", "ai_notes", "address"].includes(field) ? " full" : "";
+          const tag = ["description", "ai_notes"].includes(field) ? "textarea" : "input";
+          return `<label class="field${full}"><span>${field.replaceAll("_", " ")}</span>${
+            tag === "textarea"
+              ? `<textarea name="${field}">${escapeHtml(fieldValue(house, field))}</textarea>`
+              : `<input name="${field}" value="${escapeHtml(fieldValue(house, field))}">`
+          }</label>`;
+        }).join("")}
+        <div class="full photos" data-photos="${house.id}">
+          ${photos.map((photo) => `<div class="photo-tile">
+            <img src="${photoUrl(photo.url)}" alt="">
+            <div class="row">
+              <button class="btn btn-secondary" type="button" data-cover="${house.id}" data-photo="${photo.id}">${photo.cover ? "Cover" : "Set cover"}</button>
+              <button class="btn btn-danger" type="button" data-delphoto="${house.id}" data-photo="${photo.id}">Remove</button>
+            </div>
+          </div>`).join("")}
+        </div>
+        <div class="full row">
+          <input type="file" accept="image/*" multiple data-upload="${house.id}">
+          <input type="url" placeholder="Paste image URL" data-url="${house.id}">
+          <button class="btn btn-secondary" type="button" data-addurl="${house.id}">Add photo URL</button>
+        </div>
+        <div class="full row">
+          <button class="btn btn-primary" type="submit">Save changes</button>
+          ${pending ? `
+            <button class="btn btn-secondary" type="button" data-approve="${house.id}">Approve (unlisted)</button>
+            <button class="btn btn-primary" type="button" data-publish="${house.id}">Approve & list publicly</button>
+            <button class="btn btn-danger" type="button" data-discard="${house.id}">Discard</button>
+          ` : `
+            <button class="btn btn-secondary" type="button" data-toggle="${house.id}" data-status="${house.status}">${house.status === "public" ? "Delist" : "List Publicly"}</button>
+            <button class="btn btn-danger" type="button" data-delete="${house.id}">Delete</button>
+          `}
+        </div>
+      </form>
+    </article>`;
+  }
+
+  async function loadPending() {
+    const data = await api("/api/admin/houses?status=pending");
+    state.pending = data.houses || [];
+    $("pending-list").innerHTML = state.pending.map((house) => editorHtml(house, true)).join("") || `<div class="card muted">No houses waiting for review.</div>`;
+    await refreshStats();
+  }
+
+  async function loadHouses() {
+    const q = $("house-search").value.trim();
+    const status = $("house-status-filter").value;
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    const data = await api("/api/admin/houses?" + params.toString());
+    state.houses = (data.houses || []).filter((house) => house.status !== "pending" && (!status || house.status === status));
+    $("houses-list").innerHTML = state.houses.map((house) => editorHtml(house, false)).join("") || `<div class="card muted">No approved houses yet.</div>`;
+  }
+
+  async function loadApps() {
+    const status = $("app-status-filter").value;
+    const data = await api("/api/admin/applications" + (status ? "?status=" + encodeURIComponent(status) : ""));
+    state.apps = data.applications || [];
+    $("app-list").innerHTML = state.apps.map((item) => `<article class="item">
+      <div class="item-head">
+        <div>
+          <strong>${escapeHtml(item.full_name)}</strong>
+          <div class="muted">${escapeHtml(item.reference_id)} · ${escapeHtml(item.house_title || item.house_address || "No house selected")}</div>
+        </div>
+        <span class="muted">${escapeHtml(item.status)}</span>
+      </div>
+      <div>${escapeHtml(item.email)} · ${escapeHtml(item.phone)}</div>
+      <div class="muted">Move-in ${escapeHtml(item.move_in_date || "n/a")} · ${escapeHtml(item.lease_term || "")} · Occupants ${item.occupants ?? "n/a"}</div>
+      <div class="muted">Pets: ${escapeHtml(item.pets_details || "n/a")} · ${escapeHtml(item.employment || "")} · Income ${escapeHtml(item.monthly_income || "n/a")}</div>
+      <div class="muted">${escapeHtml(item.current_address || "")}</div>
+      <p>${escapeHtml(item.notes || "")}</p>
+      <div class="row">
+        <select data-app-status="${item.id}">
+          ${["new", "reviewing", "approved", "declined"].map((status) => `<option ${item.status === status ? "selected" : ""}>${status}</option>`).join("")}
+        </select>
+        <input data-app-notes="${item.id}" value="${escapeHtml(item.admin_notes || "")}" placeholder="Admin notes">
+        <button class="btn btn-primary" type="button" data-save-app="${item.id}">Save</button>
+        <button class="btn btn-danger" type="button" data-del-app="${item.id}">Delete</button>
+      </div>
+    </article>`).join("") || `<div class="card muted">No applications yet.</div>`;
+    await refreshStats();
+  }
+
+  async function loadThreads() {
+    const data = await api("/api/admin/chat/threads");
+    state.threads = data.threads || [];
+    $("thread-list").innerHTML = state.threads.map((thread) => `<button class="thread-btn ${state.activeThread === thread.id ? "active" : ""}" type="button" data-thread="${thread.id}">
+      <strong>${escapeHtml(thread.name || "Applicant")}</strong>
+      <div class="muted">${escapeHtml(thread.house_title || thread.house_address || "General question")}</div>
+      <div>${escapeHtml(thread.last_message || "No messages yet")}</div>
+    </button>`).join("") || `<div class="muted">No conversations yet.</div>`;
+    if (state.activeThread) await openThread(state.activeThread, false);
+    await refreshStats();
+  }
+
+  async function openThread(id, mark) {
+    state.activeThread = id;
+    const data = await api("/api/admin/chat/threads/" + id);
+    $("admin-messages").innerHTML = (data.thread.messages || []).map((msg) =>
+      `<div class="bubble ${msg.sender}">${escapeHtml(msg.body)}</div>`
+    ).join("") || `<p class="muted">No messages.</p>`;
+    if (mark) loadThreads();
+  }
+
+  async function loadSettings() {
+    const data = await api("/api/admin/settings");
+    const form = $("settings-form");
+    Object.entries(data.settings || {}).forEach(([key, value]) => {
+      if (form.elements[key]) form.elements[key].value = value || "";
+    });
+  }
+
+  async function saveHouse(form) {
+    const id = form.getAttribute("data-edit");
+    const payload = {};
+    HOUSE_FIELDS.forEach((field) => {
+      payload[field] = form.elements[field].value;
+    });
+    payload.amenities = payload.amenities.split(",").map((item) => item.trim()).filter(Boolean);
+    await api("/api/admin/houses/" + id, { method: "PUT", body: JSON.stringify(payload) });
+  }
+
+  $("login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("login-error").hidden = true;
+    try {
+      const res = await fetch(API + "/api/admin/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: $("login-password").value }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Login failed");
+      state.token = data.token;
+      localStorage.setItem(TOKEN_KEY, state.token);
+      showApp(true);
+      await refreshStats();
+    } catch (err) {
+      $("login-error").hidden = false;
+      $("login-error").textContent = err.message;
+    }
+  });
+
+  $("logout").addEventListener("click", logout);
+  $("menu-btn").addEventListener("click", () => $("sidebar").classList.toggle("open"));
+  document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+  });
+
+  $("lookup-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("lookup-status").textContent = "Looking up address…";
+    try {
+      const data = await api("/api/admin/lookup", { method: "POST", body: JSON.stringify({ address: $("lookup-address").value.trim() }) });
+      $("lookup-status").textContent = "Added to pending review. Photos downloaded: " + data.photos_downloaded + ".";
+      await refreshStats();
+    } catch (err) {
+      $("lookup-status").textContent = err.message;
+    }
+  });
+
+  $("batch-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const addresses = $("batch-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
+    $("batch-status").textContent = "Looking up " + addresses.length + " addresses…";
+    try {
+      const data = await api("/api/admin/lookup-batch", { method: "POST", body: JSON.stringify({ addresses }) });
+      $("batch-status").textContent = data.succeeded + " succeeded, " + data.failed + " failed.";
+      await refreshStats();
+    } catch (err) {
+      $("batch-status").textContent = err.message;
+    }
+  });
+
+  $("manual-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    await api("/api/admin/houses", { method: "POST", body: JSON.stringify(Object.fromEntries(form.entries())) });
+    event.target.reset();
+    await refreshStats();
+    switchTab("pending");
+  });
+
+  document.body.addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-edit]");
+    if (!form) return;
+    event.preventDefault();
+    await saveHouse(form);
+    if (state.tab === "pending") loadPending();
+    if (state.tab === "houses") loadHouses();
+  });
+
+  document.body.addEventListener("click", async (event) => {
+    const approve = event.target.closest("[data-approve]");
+    const publish = event.target.closest("[data-publish]");
+    const discard = event.target.closest("[data-discard]");
+    const toggle = event.target.closest("[data-toggle]");
+    const del = event.target.closest("[data-delete]");
+    const cover = event.target.closest("[data-cover]");
+    const delphoto = event.target.closest("[data-delphoto]");
+    const addurl = event.target.closest("[data-addurl]");
+    const saveApp = event.target.closest("[data-save-app]");
+    const delApp = event.target.closest("[data-del-app]");
+    const threadBtn = event.target.closest("[data-thread]");
+    try {
+      if (approve) {
+        await api("/api/admin/houses/" + approve.getAttribute("data-approve") + "/approve", { method: "POST", body: JSON.stringify({ publish: false }) });
+        loadPending();
+      }
+      if (publish) {
+        await api("/api/admin/houses/" + publish.getAttribute("data-publish") + "/approve", { method: "POST", body: JSON.stringify({ publish: true }) });
+        loadPending();
+      }
+      if (discard && confirm("Discard this pending house and delete its photos?")) {
+        await api("/api/admin/houses/" + discard.getAttribute("data-discard") + "/discard", { method: "POST", body: "{}" });
+        loadPending();
+      }
+      if (toggle) {
+        const next = toggle.getAttribute("data-status") === "public" ? "delisted" : "public";
+        await api("/api/admin/houses/" + toggle.getAttribute("data-toggle") + "/status", { method: "POST", body: JSON.stringify({ status: next }) });
+        loadHouses();
+      }
+      if (del && confirm("Delete this house permanently?")) {
+        await api("/api/admin/houses/" + del.getAttribute("data-delete"), { method: "DELETE" });
+        loadHouses();
+      }
+      if (cover) {
+        const houseId = cover.getAttribute("data-cover");
+        await api("/api/admin/houses/" + houseId + "/photos", { method: "PUT", body: JSON.stringify({ cover_id: cover.getAttribute("data-photo") }) });
+        state.tab === "pending" ? loadPending() : loadHouses();
+      }
+      if (delphoto) {
+        await api("/api/admin/houses/" + delphoto.getAttribute("data-delphoto") + "/photos/" + delphoto.getAttribute("data-photo"), { method: "DELETE" });
+        state.tab === "pending" ? loadPending() : loadHouses();
+      }
+      if (addurl) {
+        const houseId = addurl.getAttribute("data-addurl");
+        const input = document.querySelector('[data-url="' + houseId + '"]');
+        await api("/api/admin/houses/" + houseId + "/photos", { method: "POST", body: JSON.stringify({ url: input.value.trim() }) });
+        state.tab === "pending" ? loadPending() : loadHouses();
+      }
+      if (saveApp) {
+        const id = saveApp.getAttribute("data-save-app");
+        await api("/api/admin/applications/" + id, {
+          method: "PUT",
+          body: JSON.stringify({
+            status: document.querySelector('[data-app-status="' + id + '"]').value,
+            admin_notes: document.querySelector('[data-app-notes="' + id + '"]').value,
+          }),
+        });
+        loadApps();
+      }
+      if (delApp && confirm("Delete this application?")) {
+        await api("/api/admin/applications/" + delApp.getAttribute("data-del-app"), { method: "DELETE" });
+        loadApps();
+      }
+      if (threadBtn) openThread(threadBtn.getAttribute("data-thread"), true);
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  document.body.addEventListener("change", async (event) => {
+    const input = event.target.closest("[data-upload]");
+    if (!input || !input.files.length) return;
+    const body = new FormData();
+    [...input.files].forEach((file) => body.append("photos", file));
+    await api("/api/admin/houses/" + input.getAttribute("data-upload") + "/photos", { method: "POST", body });
+    state.tab === "pending" ? loadPending() : loadHouses();
+  });
+
+  $("house-search").addEventListener("input", loadHouses);
+  $("house-status-filter").addEventListener("change", loadHouses);
+  $("app-status-filter").addEventListener("change", loadApps);
+
+  $("admin-reply").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.activeThread) return;
+    await api("/api/admin/chat/threads/" + state.activeThread + "/messages", {
+      method: "POST",
+      body: JSON.stringify({ message: $("admin-reply-input").value.trim() }),
+    });
+    $("admin-reply-input").value = "";
+    openThread(state.activeThread, false);
+  });
+  $("resolve-thread").addEventListener("click", async () => {
+    if (!state.activeThread) return;
+    await api("/api/admin/chat/threads/" + state.activeThread, { method: "PUT", body: JSON.stringify({ status: "resolved" }) });
+    loadThreads();
+  });
+  $("delete-thread").addEventListener("click", async () => {
+    if (!state.activeThread || !confirm("Delete this conversation?")) return;
+    await api("/api/admin/chat/threads/" + state.activeThread, { method: "DELETE" });
+    state.activeThread = null;
+    $("admin-messages").innerHTML = `<p class="muted" style="padding:12px">Select a conversation.</p>`;
+    loadThreads();
+  });
+
+  $("settings-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const payload = Object.fromEntries(new FormData(event.target).entries());
+    await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(payload) });
+    $("settings-status").hidden = false;
+  });
+
+  async function boot() {
+    if (!state.token) {
+      showApp(false);
+      return;
+    }
+    try {
+      await refreshStats();
+      showApp(true);
+      state.chatTimer = setInterval(() => {
+        refreshStats().catch(() => {});
+        if (state.tab === "chat") loadThreads().catch(() => {});
+      }, 3000);
+    } catch (_err) {
+      logout();
+    }
+  }
+
+  boot();
+})();

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Openporch Homes — California Rentals</title>
+  <meta name="description" content="Browse California residential rentals with Openporch Homes. Search homes, save favorites, apply online, and chat with an agent.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#listings">Skip to listings</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top">
+        <img src="logo.svg" alt="">
+        <span>
+          <span class="brand-name" data-setting="brand_name">Openporch Homes</span>
+          <span class="brand-tag" data-setting="tagline">California rentals, listed with care.</span>
+        </span>
+      </a>
+      <button class="btn btn-secondary nav-toggle" type="button" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>
+      <nav class="nav" id="site-nav">
+        <a href="#listings">Listings</a>
+        <a href="#apply">Apply</a>
+        <a href="#contact">Contact</a>
+        <button class="linkish" type="button" id="saved-link">Saved <span id="saved-count">0</span></button>
+        <button class="btn btn-primary" type="button" id="nav-chat">Chat with an Agent</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero wrap">
+      <h1 data-setting="hero_headline">Find a California rental that feels like home.</h1>
+      <p data-setting="hero_subcopy">Browse available homes, save favorites, apply online, and chat with an agent.</p>
+      <form class="search-panel" id="search-form">
+        <label>Search
+          <input id="q" name="q" type="search" placeholder="City, neighborhood, address, or ZIP" autocomplete="off">
+        </label>
+        <label>Min rent
+          <input id="min_rent" name="min_rent" type="number" min="0" placeholder="Any">
+        </label>
+        <label>Max rent
+          <input id="max_rent" name="max_rent" type="number" min="0" placeholder="Any">
+        </label>
+        <label>Beds
+          <select id="beds" name="beds">
+            <option value="">Any</option>
+            <option value="1">1+</option>
+            <option value="2">2+</option>
+            <option value="3">3+</option>
+            <option value="4">4+</option>
+          </select>
+        </label>
+        <label>Sort
+          <select id="sort" name="sort">
+            <option value="newest">Newest</option>
+            <option value="rent_asc">Rent: low to high</option>
+            <option value="rent_desc">Rent: high to low</option>
+            <option value="beds">Most beds</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="submit">Search</button>
+      </form>
+    </section>
+
+    <section class="wrap" id="listings">
+      <div class="toolbar">
+        <div>
+          <h2>Available homes</h2>
+          <div class="count" id="result-count">Loading listings…</div>
+        </div>
+        <button class="btn btn-secondary filter-open" type="button" id="filter-open">Filters</button>
+      </div>
+      <div class="chips" id="quick-filters">
+        <button class="chip" type="button" data-filter="pet" aria-pressed="false">Pet-friendly</button>
+        <button class="chip" type="button" data-filter="tour" aria-pressed="false">Virtual tour</button>
+        <button class="chip" type="button" data-filter="saved" aria-pressed="false">Saved homes</button>
+      </div>
+      <div id="status" class="status-banner" hidden></div>
+      <div class="grid" id="listing-grid"></div>
+      <div class="empty" id="empty-state" hidden>No homes match those filters yet. Try a wider search, or check back after new listings are published.</div>
+    </section>
+
+    <section class="section wrap" id="apply">
+      <h2>Rental application</h2>
+      <p class="lead">Tell us about the home you want and how to reach you. We never ask for a Social Security number, government ID, or payment details on this form.</p>
+      <form class="form-card" id="apply-form">
+        <div class="form-grid">
+          <label class="field"><span>Full name</span><input name="full_name" required autocomplete="name"></label>
+          <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+          <label class="field"><span>Phone</span><input name="phone" type="tel" required autocomplete="tel"></label>
+          <label class="field"><span>Home</span>
+            <select name="house_id" id="apply-house"></select>
+          </label>
+          <label class="field"><span>Desired move-in date</span><input name="move_in_date" type="date"></label>
+          <label class="field"><span>Lease term</span>
+            <select name="lease_term">
+              <option>12 months</option>
+              <option>Month-to-month</option>
+              <option>6 months</option>
+              <option>Flexible</option>
+            </select>
+          </label>
+          <label class="field"><span>Occupants</span><input name="occupants" type="number" min="1" value="1"></label>
+          <label class="field"><span>Pets</span><input name="pets_details" placeholder="None, or describe pets"></label>
+          <label class="field"><span>Employment</span><input name="employment" placeholder="Role or employer"></label>
+          <label class="field"><span>Monthly income</span><input name="monthly_income" placeholder="Approximate monthly income"></label>
+          <label class="field full"><span>Current city / address</span><input name="current_address" autocomplete="street-address"></label>
+          <label class="field full"><span>Additional notes</span><textarea name="notes"></textarea></label>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit">Submit application</button>
+        </div>
+        <div class="confirm" id="apply-confirm" hidden></div>
+        <p class="help" id="apply-error" hidden></p>
+      </form>
+    </section>
+
+    <section class="section wrap" id="contact">
+      <h2>Contact</h2>
+      <p class="lead" data-setting="about_copy">Openporch Homes helps renters find residential homes across California.</p>
+      <div class="contact-grid">
+        <div class="contact-card">
+          <dl class="contact-list">
+            <div><dt>Agent</dt><dd data-setting="agent_name">Openporch Homes</dd></div>
+            <div><dt>Email</dt><dd><a data-setting-href="email" data-setting="email" href="mailto:hello@openporchhomes.com">hello@openporchhomes.com</a></dd></div>
+            <div><dt>Phone</dt><dd data-setting="phone">Available on request</dd></div>
+            <div><dt>Office</dt><dd data-setting="office_address">California</dd></div>
+            <div><dt>Hours</dt><dd data-setting="hours">Monday–Saturday, 9:00 a.m. – 6:00 p.m. PT</dd></div>
+          </dl>
+        </div>
+        <div class="contact-card">
+          <p data-setting="license_note">Ask the office for current California DRE licensing details.</p>
+          <button class="btn btn-primary" type="button" id="contact-chat">Chat with an Agent</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <strong data-setting="brand_name">Openporch Homes</strong>
+        <div data-setting="tagline">California rentals, listed with care.</div>
+      </div>
+      <div>
+        <div data-setting="office_address">California</div>
+        <div><a href="admin.html">Admin</a></div>
+      </div>
+    </div>
+  </footer>
+
+  <div class="drawer" id="filter-drawer" hidden>
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <strong>Filters</strong>
+        <button class="icon-btn" type="button" id="filter-close" aria-label="Close filters">✕</button>
+      </div>
+      <form class="drawer-body" id="drawer-form">
+        <label class="field"><span>Search</span><input id="dq" type="search"></label>
+        <label class="field"><span>Min rent</span><input id="dmin" type="number" min="0"></label>
+        <label class="field"><span>Max rent</span><input id="dmax" type="number" min="0"></label>
+        <label class="field"><span>Beds</span>
+          <select id="dbeds"><option value="">Any</option><option>1</option><option>2</option><option>3</option><option>4</option></select>
+        </label>
+        <label class="field"><span>Baths</span>
+          <select id="dbaths"><option value="">Any</option><option>1</option><option>2</option><option>3</option></select>
+        </label>
+        <label class="field"><span>Property type</span>
+          <select id="dtype">
+            <option value="">Any</option>
+            <option>Apartment</option>
+            <option>House</option>
+            <option>Condo</option>
+            <option>Townhome</option>
+            <option>Studio</option>
+          </select>
+        </label>
+        <label class="field"><span>Sort</span>
+          <select id="dsort">
+            <option value="newest">Newest</option>
+            <option value="rent_asc">Rent: low to high</option>
+            <option value="rent_desc">Rent: high to low</option>
+            <option value="beds">Most beds</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="submit">Show homes</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal" id="detail-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+      <div class="modal-head">
+        <strong id="detail-title">Home details</strong>
+        <button class="icon-btn" type="button" id="detail-close" aria-label="Close details">✕</button>
+      </div>
+      <div id="detail-content"></div>
+    </div>
+  </div>
+
+  <div class="lightbox" id="lightbox" hidden>
+    <img id="lightbox-img" src="logo.svg" alt="">
+  </div>
+
+  <button class="chat-launch" type="button" id="chat-launch">Chat with an Agent</button>
+  <section class="chat-panel" id="chat-panel" hidden>
+    <div class="chat-head">
+      <div>
+        <strong>Chat with an Agent</strong>
+        <div class="help" id="chat-house-label">Ask about any available home.</div>
+      </div>
+      <button class="icon-btn" type="button" id="chat-close" aria-label="Close chat">✕</button>
+    </div>
+    <div class="chat-log" id="chat-log"></div>
+    <form class="chat-form" id="chat-form">
+      <div class="row">
+        <input id="chat-name" placeholder="Name (optional)" autocomplete="name">
+        <input id="chat-email" type="email" placeholder="Email (optional)" autocomplete="email">
+      </div>
+      <div class="row">
+        <textarea id="chat-input" rows="2" placeholder="Write a message" required></textarea>
+        <button class="btn btn-primary" type="submit">Send</button>
+      </div>
+    </form>
+  </section>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
