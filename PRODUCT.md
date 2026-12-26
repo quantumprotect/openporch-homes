@@ -30,7 +30,7 @@ Frontend is intended for GitHub Pages from `main` `/`. Backend is intended for O
 
 Public: search and filter public houses, California area filters, favorites in `localStorage`, property detail with gallery and virtual tour, tap-to-reveal phone number, renter sign-in/register with email or Openporch Protect captcha, rental application opened from a homepage CTA (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings, optional rotating top-viewed showcase.
 
-Admin: token auth, single and batch Gemini lookup with automatic photo download, AI prompt generation and JSON import for one or many houses, pending review with bulk approve, inventory list/delist/edit/delete with bulk publish and view counts, applications, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, homepage showcase mode, and admin password change.
+Admin: token auth, single and batch Gemini lookup with automatic photo download, California rental `.txt` prompt generation, `.txt` report paste/upload and JSON import for one or many houses, pending review with bulk approve, inventory list/delist/edit/delete with bulk publish and view counts, applications, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, homepage showcase mode, and admin password change.
 
 House status is `pending`, `delisted`, or `public`. Public API returns only `public` houses.
 

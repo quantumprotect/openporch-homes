@@ -28,7 +28,7 @@
         <a href="#listings">Listings</a>
         <a href="#apply">Apply</a>
         <a href="#contact">Contact</a>
-        <button class="linkish" type="button" id="saved-link">Saved <span id="saved-count">0</span></button>
+        <button class="linkish" type="button" id="saved-link">Saved Houses <span id="saved-count">0</span></button>
         <button class="btn btn-secondary" type="button" id="nav-auth">Sign In / Register</button>
         <span class="renter-chip" id="renter-chip" hidden>
           <strong id="renter-name"></strong>
@@ -367,6 +367,44 @@
         </label>
         <button class="btn btn-primary" type="submit">Show homes</button>
       </form>
+    </div>
+  </div>
+
+  <div class="modal" id="save-auth-modal" hidden>
+    <div class="modal-card auth-card" role="dialog" aria-modal="true" aria-labelledby="save-auth-title">
+      <div class="modal-head">
+        <strong id="save-auth-title">Save this house</strong>
+        <button class="icon-btn" type="button" id="save-auth-close" aria-label="Close save sign-in">✕</button>
+      </div>
+      <div class="auth-body">
+        <p class="lead">Log in or sign up with your email and password. After that, this house is saved and you stay on the listing.</p>
+        <div class="auth-tabs">
+          <button class="chip" type="button" id="save-auth-tab-login" aria-pressed="true">Log in</button>
+          <button class="chip" type="button" id="save-auth-tab-signup" aria-pressed="false">Sign up</button>
+        </div>
+        <form id="save-login-form" class="auth-form">
+          <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+          <label class="field"><span>Password</span><input name="password" type="password" required autocomplete="current-password"></label>
+          <button class="btn btn-primary" type="submit">Log in and save</button>
+          <p class="help" id="save-login-error" hidden></p>
+        </form>
+        <form id="save-signup-form" class="auth-form" hidden>
+          <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+          <label class="field"><span>Password</span><input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+          <button class="btn btn-primary" type="submit">Sign up and save</button>
+          <p class="help" id="save-signup-error" hidden></p>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="saved-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="saved-title">
+      <div class="modal-head">
+        <strong id="saved-title">Saved Houses</strong>
+        <button class="icon-btn" type="button" id="saved-close" aria-label="Close saved houses">✕</button>
+      </div>
+      <div class="auth-body" id="saved-list"></div>
     </div>
   </div>
 

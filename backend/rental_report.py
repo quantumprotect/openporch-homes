@@ -1,0 +1,541 @@
+"""Parse California rental .txt reports and build the house-info prompt."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+
+LOG = logging.getLogger("openporch.rental_report")
+
+PROMPT_PATH = Path(__file__).resolve().parent / "california_rental_report_prompt.txt"
+BEGIN_MARK = "===BEGIN_CALIFORNIA_RENTAL_REPORT==="
+END_MARK = "===END_CALIFORNIA_RENTAL_REPORT==="
+ADDRESSES_RE = re.compile(
+    r"(?m)^\[ADDRESSES_START\]\n.*?\n\[ADDRESSES_END\]\s*\Z",
+    re.DOTALL,
+)
+PROPERTY_RE = re.compile(
+    r"---PROPERTY_START\s*\[(\d+)\]---\s*(.*?)\s*---PROPERTY_END\s*\[\1\]---",
+    re.DOTALL | re.IGNORECASE,
+)
+FENCE_RE = re.compile(
+    r"```(?:text|txt|plaintext|markdown|md)?\s*\n?(.*?)```",
+    re.DOTALL | re.IGNORECASE,
+)
+KEY_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]{1,80})\s*:\s*(.*)$")
+SECTION_RE = re.compile(r"^\[SECTION_[0-9]{2}_[A-Z0-9_]+\]$")
+EMPTY_TOKENS = {"", "n/a", "na", "none", "null", "nil", "-", "—"}
+NORMALIZED_ADDRESS_RE = re.compile(
+    r"^(?P<street>.+?),\s*(?P<city>[^,]+),\s*(?:CA|California)\s+(?P<zip>\d{5}(?:-\d{4})?)\s*$",
+    re.IGNORECASE,
+)
+CITY_ZIP_RE = re.compile(
+    r"(?P<city>[A-Za-z .'-]+),\s*(?:CA|California)\s+(?P<zip>\d{5}(?:-\d{4})?)",
+    re.IGNORECASE,
+)
+
+REPORT_KEYS = (
+    "INPUT_ADDRESS",
+    "NORMALIZED_ADDRESS",
+    "COUNTY",
+    "LISTING_STATUS",
+    "PRIMARY_LISTING_URL",
+    "SECONDARY_LISTING_URLS",
+    "DATA_VERIFICATION_DATE",
+    "SOURCES_USED",
+    "MONTHLY_RENT_USD",
+    "ESTIMATED_RENT_USD",
+    "SECURITY_DEPOSIT_USD",
+    "APPLICATION_FEE_USD",
+    "LEASE_DURATION_OPTIONS",
+    "AVAILABLE_DATE",
+    "MOVE_IN_SPECIALS",
+    "UTILITIES_INCLUDED",
+    "UTILITIES_TENANT_PAYS",
+    "HOA_FEE_TENANT_RESPONSIBILITY",
+    "RENTERS_INSURANCE_REQUIRED",
+    "MIN_CREDIT_SCORE_REQUIRED",
+    "INCOME_REQUIREMENT",
+    "SMOKING_POLICY",
+    "AB_1482_RENT_CAP_STATUS",
+    "LOCAL_RENT_CONTROL_ORDINANCE",
+    "SECURITY_DEPOSIT_CA_LEGAL_CAP_NOTE",
+    "PROPERTY_TYPE",
+    "BEDROOMS",
+    "BATHROOMS_TOTAL",
+    "BATHROOMS_BREAKDOWN",
+    "LIVING_AREA_SQFT",
+    "LOT_SIZE",
+    "YEAR_BUILT",
+    "STORIES",
+    "FURNISHED_STATUS",
+    "FLOORING",
+    "HEATING",
+    "COOLING_AC",
+    "LAUNDRY",
+    "APPLIANCES_INCLUDED",
+    "FIREPLACE",
+    "OUTDOOR_SPACE",
+    "POOL_OR_SPA",
+    "ACCESSIBILITY_FEATURES",
+    "SOLAR_PANELS",
+    "PARKING_TYPE",
+    "PARKING_SPACES_COUNT",
+    "PARKING_FEE_MONTHLY_USD",
+    "EV_CHARGING",
+    "PETS_ALLOWED",
+    "PET_DEPOSIT_USD",
+    "PET_RENT_MONTHLY_USD",
+    "PET_RESTRICTIONS",
+    "PRIMARY_IMAGE_URL",
+    "ALL_IMAGE_URLS",
+    "FLOOR_PLAN_URLS",
+    "VIRTUAL_TOUR_3D_URLS",
+    "VIDEO_TOUR_URLS",
+    "STREET_VIEW_URL",
+    "NEIGHBORHOOD_NAME",
+    "WALK_SCORE",
+    "TRANSIT_SCORE",
+    "BIKE_SCORE",
+    "ASSIGNED_ELEMENTARY_SCHOOL",
+    "ASSIGNED_MIDDLE_SCHOOL",
+    "ASSIGNED_HIGH_SCHOOL",
+    "NEAREST_TRANSIT_AND_FREEWAYS",
+    "INTERNET_PROVIDERS_AND_MAX_SPEED",
+    "NEARBY_ESSENTIALS",
+    "FEMA_FLOOD_ZONE",
+    "CAL_FIRE_WILDFIRE_ZONE",
+    "EARTHQUAKE_AND_LIQUEFACTION_RISK",
+    "CLIMATE_RISK_SCORES",
+    "PROPERTY_MANAGER_OR_BROKERAGE",
+    "LISTING_CONTACT_PHONE",
+    "LISTING_CONTACT_EMAIL_OR_URL",
+    "ASSESSOR_OWNER_OF_RECORD",
+    "ASSESSOR_PARCEL_NUMBER_APN",
+    "RENTAL_AND_PRICE_HISTORY",
+    "LISTING_DESCRIPTION_CLEAN",
+    "RED_FLAGS_OR_VERIFY_ITEMS",
+)
+
+AMENITY_KEYS = (
+    "UTILITIES_INCLUDED",
+    "FURNISHED_STATUS",
+    "FLOORING",
+    "HEATING",
+    "COOLING_AC",
+    "LAUNDRY",
+    "APPLIANCES_INCLUDED",
+    "FIREPLACE",
+    "OUTDOOR_SPACE",
+    "POOL_OR_SPA",
+    "ACCESSIBILITY_FEATURES",
+    "SOLAR_PANELS",
+    "EV_CHARGING",
+)
+SKIP_AMENITY_VALUES = {"no", "none", "unfurnished", "n/a"}
+
+
+class ReportParseError(ValueError):
+    def __init__(self, message, diagnostics=None):
+        super().__init__(message)
+        self.diagnostics = diagnostics or {}
+
+
+def load_prompt_template():
+    return PROMPT_PATH.read_text(encoding="utf-8").strip() + "\n"
+
+
+def house_info_prompt(addresses):
+    cleaned = [str(item).strip() for item in addresses if str(item).strip()]
+    if not cleaned:
+        cleaned = ["<Paste California Address 1 here>"]
+    lines = [f"{index}. {address}" for index, address in enumerate(cleaned, start=1)]
+    block = "[ADDRESSES_START]\n" + "\n".join(lines) + "\n[ADDRESSES_END]"
+    template = load_prompt_template()
+    start = template.rfind("[ADDRESSES_START]")
+    end = template.rfind("[ADDRESSES_END]")
+    if start >= 0 and end > start and template[start:end].count("\n") >= 1:
+        return (template[:start] + block + template[end + len("[ADDRESSES_END]") :]).strip()
+    return (template.rstrip() + "\n\n" + block).strip()
+
+
+def is_empty_value(value):
+    return str(value or "").strip().lower() in EMPTY_TOKENS
+
+
+def clean_value(value):
+    text = "" if value is None else str(value).strip()
+    if is_empty_value(text):
+        return ""
+    return text
+
+
+def split_pipe_list(value):
+    text = clean_value(value)
+    if not text:
+        return []
+    parts = [part.strip() for part in re.split(r"\s*\|\s*", text) if part.strip()]
+    return [part for part in parts if not is_empty_value(part)]
+
+
+def extract_urls(value):
+    urls = []
+    for item in split_pipe_list(value) if isinstance(value, str) or value is None else value:
+        text = str(item).strip()
+        if text.startswith("http://") or text.startswith("https://"):
+            urls.append(text)
+        else:
+            found = re.findall(r"https?://[^\s|]+", text)
+            urls.extend(found)
+    seen = set()
+    ordered = []
+    for url in urls:
+        url = url.rstrip(").,;]")
+        if url not in seen:
+            seen.add(url)
+            ordered.append(url)
+    return ordered
+
+
+def parse_money(value):
+    text = clean_value(value)
+    if not text:
+        return None
+    match = re.search(r"-?\d[\d,]*(?:\.\d+)?", text.replace("$", ""))
+    if not match:
+        return None
+    number = float(match.group(0).replace(",", ""))
+    if number.is_integer():
+        return int(number)
+    return number
+
+
+def parse_number(value):
+    return parse_money(value)
+
+
+def strip_code_fences(text):
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return ""
+    fenced = FENCE_RE.search(raw)
+    if fenced and (BEGIN_MARK in fenced.group(1) or "PROPERTY_START" in fenced.group(1).upper()):
+        return fenced.group(1).strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:text|txt|plaintext|markdown|md)?\s*", "", raw, flags=re.IGNORECASE)
+        raw = re.sub(r"\s*```$", "", raw)
+    return raw.strip()
+
+
+def looks_like_rental_report(text):
+    raw = strip_code_fences(text).upper()
+    return BEGIN_MARK in raw or "---PROPERTY_START" in raw or "[SECTION_01_METADATA]" in raw
+
+
+def parse_address_parts(normalized, fallback=""):
+    source = clean_value(normalized) or clean_value(fallback)
+    city = ""
+    zip_code = ""
+    street = source
+    if source:
+        match = NORMALIZED_ADDRESS_RE.match(source)
+        if match:
+            street = match.group("street").strip()
+            city = match.group("city").strip()
+            zip_code = match.group("zip").strip()
+        else:
+            city_zip = CITY_ZIP_RE.search(source)
+            if city_zip:
+                city = city_zip.group("city").strip(" ,")
+                zip_code = city_zip.group("zip").strip()
+                street = source[: city_zip.start()].strip(" ,") or source
+    return street, city, zip_code
+
+
+def amenity_items(fields):
+    items = []
+    seen = set()
+    for key in AMENITY_KEYS:
+        raw = fields.get(key) or ""
+        values = split_pipe_list(raw) or ([clean_value(raw)] if clean_value(raw) else [])
+        for value in values:
+            lowered = value.lower()
+            if lowered in SKIP_AMENITY_VALUES or lowered.startswith("no ") or lowered == "none":
+                continue
+            label = value if key == "APPLIANCES_INCLUDED" else f"{key.replace('_', ' ').title()}: {value}"
+            if key == "APPLIANCES_INCLUDED":
+                label = value
+            token = label.lower()
+            if token not in seen:
+                seen.add(token)
+                items.append(label)
+    return items
+
+
+def _pet_policy(fields):
+    allowed = clean_value(fields.get("PETS_ALLOWED"))
+    if not allowed:
+        return ""
+    lowered = allowed.lower()
+    if lowered in {"no", "none"}:
+        policy = "No pets"
+    elif lowered in {"yes", "allowed"}:
+        policy = "Pets allowed"
+    else:
+        policy = allowed
+    extras = []
+    deposit = clean_value(fields.get("PET_DEPOSIT_USD"))
+    rent = clean_value(fields.get("PET_RENT_MONTHLY_USD"))
+    restrictions = clean_value(fields.get("PET_RESTRICTIONS"))
+    if deposit:
+        extras.append(f"pet deposit {deposit}")
+    if rent:
+        extras.append(f"pet rent {rent}")
+    if restrictions:
+        extras.append(restrictions)
+    if extras:
+        return policy + " · " + " · ".join(extras)
+    return policy
+
+
+def _parking(fields):
+    parts = []
+    parking_type = clean_value(fields.get("PARKING_TYPE"))
+    spaces = clean_value(fields.get("PARKING_SPACES_COUNT"))
+    fee = clean_value(fields.get("PARKING_FEE_MONTHLY_USD"))
+    if parking_type:
+        parts.append(parking_type)
+    if spaces:
+        parts.append(f"{spaces} space" + ("" if spaces == "1" else "s"))
+    if fee:
+        parts.append(f"fee {fee}")
+    return ", ".join(parts)
+
+
+def _title(fields, address, city):
+    beds = clean_value(fields.get("BEDROOMS"))
+    property_type = clean_value(fields.get("PROPERTY_TYPE"))
+    bits = []
+    if beds:
+        bits.append(f"{beds} bed")
+    if property_type:
+        bits.append(property_type)
+    if city:
+        bits.append(f"in {city}")
+    if bits:
+        return " ".join(bits)
+    return address
+
+
+def format_ai_notes(fields, warnings):
+    lines = ["California rental report extras:"]
+    for key in REPORT_KEYS:
+        value = clean_value(fields.get(key))
+        if value:
+            lines.append(f"{key}: {value}")
+    if warnings:
+        lines.append("PARSE_WARNINGS: " + " | ".join(warnings))
+    return "\n".join(lines)
+
+
+def map_report_fields(fields, fallback_address="", property_index=1):
+    warnings = []
+    missing = [key for key in REPORT_KEYS if key not in fields]
+    if missing:
+        warnings.append(
+            f"Property {property_index} is missing {len(missing)} key(s): {', '.join(missing[:8])}"
+            + ("…" if len(missing) > 8 else "")
+        )
+        LOG.warning(
+            "report property %s missing keys: %s",
+            property_index,
+            ", ".join(missing),
+        )
+    normalized = clean_value(fields.get("NORMALIZED_ADDRESS"))
+    input_address = clean_value(fields.get("INPUT_ADDRESS")) or fallback_address
+    street, city, zip_code = parse_address_parts(normalized, input_address)
+    address = normalized or input_address or street
+    if not address:
+        raise ReportParseError(
+            f"Property {property_index} is missing INPUT_ADDRESS and NORMALIZED_ADDRESS.",
+            {"property_index": property_index, "warnings": warnings},
+        )
+    rent = parse_money(fields.get("MONTHLY_RENT_USD"))
+    if rent is None:
+        rent = parse_money(fields.get("ESTIMATED_RENT_USD"))
+        if rent is not None:
+            warnings.append(f"Property {property_index} used ESTIMATED_RENT_USD because MONTHLY_RENT_USD was empty.")
+    photo_urls = []
+    primary = extract_urls(fields.get("PRIMARY_IMAGE_URL"))
+    photo_urls.extend(primary)
+    photo_urls.extend(url for url in extract_urls(fields.get("ALL_IMAGE_URLS")) if url not in photo_urls)
+    tour_urls = extract_urls(fields.get("VIRTUAL_TOUR_3D_URLS"))
+    video_urls = extract_urls(fields.get("VIDEO_TOUR_URLS"))
+    listing_url = ""
+    listing_urls = extract_urls(fields.get("PRIMARY_LISTING_URL"))
+    if listing_urls:
+        listing_url = listing_urls[0]
+    virtual_tour = tour_urls[0] if tour_urls else ""
+    year_built = parse_number(fields.get("YEAR_BUILT"))
+    if year_built is not None:
+        year_built = int(year_built)
+    mapped = {
+        "title": _title(fields, address, city),
+        "address": address,
+        "city": city,
+        "state": "CA",
+        "zip_code": zip_code,
+        "neighborhood": clean_value(fields.get("NEIGHBORHOOD_NAME")),
+        "rent_price": rent,
+        "deposit": parse_money(fields.get("SECURITY_DEPOSIT_USD")),
+        "beds": parse_number(fields.get("BEDROOMS")),
+        "baths": parse_number(fields.get("BATHROOMS_TOTAL")),
+        "sqft": parse_number(fields.get("LIVING_AREA_SQFT")),
+        "property_type": clean_value(fields.get("PROPERTY_TYPE")),
+        "year_built": year_built,
+        "available_date": clean_value(fields.get("AVAILABLE_DATE")),
+        "pet_policy": _pet_policy(fields),
+        "parking": _parking(fields),
+        "lease_term": clean_value(fields.get("LEASE_DURATION_OPTIONS")),
+        "description": clean_value(fields.get("LISTING_DESCRIPTION_CLEAN")),
+        "amenities": amenity_items(fields),
+        "zillow_url": listing_url,
+        "virtual_tour_url": virtual_tour,
+        "virtual_tour_enabled": 1 if virtual_tour else 0,
+        "photo_urls": photo_urls,
+        "ai_notes": format_ai_notes(fields, warnings),
+        "report_fields": {key: clean_value(fields.get(key)) for key in REPORT_KEYS},
+        "warnings": warnings,
+        "property_index": property_index,
+        "street_view_url": (extract_urls(fields.get("STREET_VIEW_URL")) or [""])[0],
+        "video_tour_urls": video_urls,
+        "floor_plan_urls": extract_urls(fields.get("FLOOR_PLAN_URLS")),
+        "area_hint": city,
+    }
+    return mapped
+
+
+def parse_property_block(block, property_index):
+    fields = {}
+    warnings = []
+    current_key = None
+    for raw_line in str(block or "").splitlines():
+        line = raw_line.strip()
+        if not line or SECTION_RE.match(line):
+            current_key = None
+            continue
+        match = KEY_LINE_RE.match(line)
+        if match:
+            key = match.group(1).strip()
+            value = match.group(2).strip()
+            if key in fields:
+                warnings.append(f"Property {property_index} repeated key {key}; keeping the first value.")
+                LOG.warning("property %s repeated key %s", property_index, key)
+            else:
+                fields[key] = value
+            current_key = key
+            continue
+        if current_key:
+            fields[current_key] = (fields.get(current_key) or "") + " " + line
+            warnings.append(
+                f"Property {property_index} field {current_key} continued onto another line and was joined."
+            )
+            LOG.warning("property %s field %s wrapped onto another line", property_index, current_key)
+        else:
+            warnings.append(f"Property {property_index} ignored unrecognized line: {line[:80]}")
+            LOG.warning("property %s ignored line: %s", property_index, line[:120])
+    return fields, warnings
+
+
+def parse_rental_report(text, fallback_addresses=None):
+    raw = strip_code_fences(text)
+    diagnostics = {"warnings": [], "errors": [], "properties": []}
+    if not raw:
+        raise ReportParseError("The report is empty.", diagnostics)
+    if BEGIN_MARK not in raw and "---PROPERTY_START" not in raw.upper():
+        raise ReportParseError(
+            "Could not find ===BEGIN_CALIFORNIA_RENTAL_REPORT=== or ---PROPERTY_START [N]--- blocks.",
+            diagnostics,
+        )
+    body = raw
+    begin_at = raw.find(BEGIN_MARK)
+    end_at = raw.find(END_MARK)
+    if begin_at >= 0:
+        body = raw[begin_at + len(BEGIN_MARK) :]
+        if end_at > begin_at:
+            body = raw[begin_at + len(BEGIN_MARK) : end_at]
+        else:
+            diagnostics["warnings"].append("Report is missing ===END_CALIFORNIA_RENTAL_REPORT===.")
+            LOG.warning("rental report missing END marker")
+    matches = list(PROPERTY_RE.finditer(body if begin_at >= 0 else raw))
+    if not matches:
+        diagnostics["errors"].append("No complete ---PROPERTY_START [N]--- / ---PROPERTY_END [N]--- blocks were found.")
+        raise ReportParseError(
+            "No complete property blocks were found in the California rental report.",
+            diagnostics,
+        )
+    houses = []
+    fallbacks = list(fallback_addresses or [])
+    for match in matches:
+        index = int(match.group(1))
+        block = match.group(2)
+        try:
+            fields, warnings = parse_property_block(block, index)
+            fallback = fallbacks[index - 1] if 0 < index <= len(fallbacks) else ""
+            mapped = map_report_fields(fields, fallback_address=fallback, property_index=index)
+            mapped["warnings"] = list(warnings) + list(mapped.get("warnings") or [])
+            diagnostics["warnings"].extend(mapped["warnings"])
+            diagnostics["properties"].append(
+                {
+                    "index": index,
+                    "address": mapped.get("address"),
+                    "ok": True,
+                    "warnings": mapped["warnings"],
+                }
+            )
+            houses.append(mapped)
+        except ReportParseError as exc:
+            diagnostics["errors"].append(str(exc))
+            diagnostics["properties"].append({"index": index, "ok": False, "error": str(exc)})
+            LOG.error("failed to parse property %s: %s", index, exc)
+        except Exception as exc:
+            message = f"Property {index} could not be parsed: {exc}"
+            diagnostics["errors"].append(message)
+            diagnostics["properties"].append({"index": index, "ok": False, "error": message})
+            LOG.exception("unexpected parse failure for property %s", index)
+    if not houses:
+        raise ReportParseError(
+            "The report contained property blocks, but none could be imported.",
+            diagnostics,
+        )
+    LOG.info("parsed rental report properties=%s warnings=%s", len(houses), len(diagnostics["warnings"]))
+    return {"houses": houses, "diagnostics": diagnostics, "count": len(houses)}
+
+
+def parse_json_houses(text):
+    raw = str(text or "").strip()
+    if not raw:
+        raise ValueError("Paste JSON for one house or a list of houses.")
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        fenced = re.search(r"```(?:json)?\s*(\[.*\]|\{.*\})\s*```", raw, re.DOTALL | re.IGNORECASE)
+        if fenced:
+            parsed = json.loads(fenced.group(1))
+        else:
+            start_obj, end_obj = raw.find("{"), raw.rfind("}")
+            start_arr, end_arr = raw.find("["), raw.rfind("]")
+            if start_arr >= 0 and end_arr > start_arr and (start_obj < 0 or start_arr < start_obj):
+                parsed = json.loads(raw[start_arr : end_arr + 1])
+            elif start_obj >= 0 and end_obj > start_obj:
+                parsed = json.loads(raw[start_obj : end_obj + 1])
+            else:
+                raise ValueError("Could not parse a California rental .txt report or house JSON from the pasted text.")
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("houses"), list):
+            return parsed.get("houses")
+        return [parsed]
+    raise ValueError("Paste a house object, a list of houses, or JSON text.")

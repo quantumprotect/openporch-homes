@@ -271,7 +271,88 @@ class PacificCrestTests(unittest.TestCase):
             f"/api/admin/houses/{house_id}/photos/{next_photos[0]['id']}",
             headers=self.auth(token),
         )
-        self.assertEqual(len(deleted.get_json()["house"]["photos"]), 1)
+        remaining = deleted.get_json()["house"]["photos"]
+        self.assertEqual(len(remaining), 1)
+        self.assertTrue(remaining[0]["cover"])
+        self.assertEqual(deleted.get_json()["house"]["cover_url"], remaining[0]["url"])
+
+    def test_photo_add_reorder_cover_and_public_gallery_order(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Gallery house", "address": "4 Photo Ave", "city": "Oakland", "status": "delisted"},
+        )
+        house_id = created.get_json()["house"]["id"]
+
+        upload = self.client.post(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            data={
+                "photos": [
+                    (io.BytesIO(TINY_PNG), "one.png"),
+                    (io.BytesIO(TINY_PNG), "two.png"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(upload.status_code, 200, upload.get_json())
+        photos = upload.get_json()["house"]["photos"]
+        self.assertEqual(len(photos), 2)
+        self.assertTrue(photos[0]["cover"])
+
+        def fake_urlopen(req, timeout=10):
+            return FakeResponse(TINY_PNG, content_type="image/png")
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            added = self.client.post(
+                f"/api/admin/houses/{house_id}/photos",
+                headers=self.auth(token),
+                json={"photo_urls": ["https://example.com/c.png", "https://example.com/d.png"]},
+            )
+        self.assertEqual(added.status_code, 200, added.get_json())
+        photos = added.get_json()["house"]["photos"]
+        self.assertEqual(len(photos), 4)
+        self.assertEqual(added.get_json()["photos_downloaded"], 2)
+
+        moved = self.client.put(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            json={"order": [photos[2]["id"], photos[0]["id"], photos[1]["id"], photos[3]["id"]]},
+        )
+        ordered = moved.get_json()["house"]["photos"]
+        self.assertEqual([item["id"] for item in ordered], [photos[2]["id"], photos[0]["id"], photos[1]["id"], photos[3]["id"]])
+        self.assertTrue(ordered[0]["cover"])
+        self.assertEqual(moved.get_json()["house"]["cover_url"], ordered[0]["url"])
+
+        covered = self.client.put(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            json={"cover_id": ordered[2]["id"]},
+        )
+        covered_photos = covered.get_json()["house"]["photos"]
+        self.assertEqual(covered_photos[0]["id"], ordered[2]["id"])
+        self.assertTrue(covered_photos[0]["cover"])
+        self.assertFalse(any(item["cover"] for item in covered_photos[1:]))
+
+        removed = self.client.delete(
+            f"/api/admin/houses/{house_id}/photos/{covered_photos[0]['id']}",
+            headers=self.auth(token),
+        )
+        remaining = removed.get_json()["house"]["photos"]
+        self.assertEqual(len(remaining), 3)
+        self.assertTrue(remaining[0]["cover"])
+        self.assertEqual(removed.get_json()["house"]["cover_url"], remaining[0]["url"])
+
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+        public = self.client.get("/api/houses/" + house_id).get_json()["house"]
+        self.assertEqual([item["id"] for item in public["photos"]], [item["id"] for item in remaining])
+        self.assertEqual(public["cover_url"], remaining[0]["url"])
+        self.assertTrue(public["photos"][0]["cover"])
 
     def _listing(self, address="100 Main St, Sacramento, CA"):
         return {
@@ -620,13 +701,29 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(single.status_code, 200)
         self.assertEqual(single.get_json()["mode"], "single")
         self.assertIn("100 Main St, Sacramento, CA", single.get_json()["prompt"])
+        template = self.client.get("/api/admin/ai-prompt", headers=self.auth(token))
+        self.assertEqual(template.status_code, 200)
+        self.assertEqual(template.get_json()["mode"], "template")
+        self.assertIn("[ADDRESSES_START]", template.get_json()["template"])
+        self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", template.get_json()["prompt"])
         multi = self.client.post(
             "/api/admin/ai-prompt",
             headers=self.auth(token),
             json={"addresses": ["10 First St, Oakland, CA", "20 Second St, Berkeley, CA"]},
         )
         self.assertEqual(multi.get_json()["mode"], "multiple")
-        self.assertIn("JSON array", multi.get_json()["prompt"])
+        prompt = multi.get_json()["prompt"]
+        self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", prompt)
+        self.assertIn("[ADDRESSES_START]", prompt)
+        self.assertIn("1. 10 First St, Oakland, CA", prompt)
+        self.assertIn("2. 20 Second St, Berkeley, CA", prompt)
+        self.assertIn("[SECTION_11_SUMMARY_AND_RENTER_NOTES]", prompt)
+        self.assertNotIn("JSON array", prompt)
+        address_block = prompt.rsplit("[ADDRESSES_START]", 1)[-1]
+        self.assertIn("1. 10 First St, Oakland, CA", address_block)
+        self.assertIn("2. 20 Second St, Berkeley, CA", address_block)
+        self.assertNotIn("<Paste California Address 1 here>", address_block)
+        self.assertIn("between `[ADDRESSES_START]` and `[ADDRESSES_END]`", prompt)
         imported = self.client.post(
             "/api/admin/import",
             headers=self.auth(token),
@@ -657,6 +754,513 @@ class PacificCrestTests(unittest.TestCase):
         mime, ext = sniff_image(TINY_PNG)
         self.assertEqual(mime, "image/png")
         self.assertEqual(ext, ".png")
+
+    def _report_property(self, index, address, city, zip_code, rent="$3,450", extras=None):
+        extras = extras or {}
+        values = {
+            "INPUT_ADDRESS": address,
+            "NORMALIZED_ADDRESS": f"{address.split(',')[0]}, {city}, CA {zip_code}",
+            "COUNTY": extras.get("COUNTY", "Sacramento"),
+            "LISTING_STATUS": "Active Rental",
+            "PRIMARY_LISTING_URL": extras.get("PRIMARY_LISTING_URL", "https://www.zillow.com/example"),
+            "SECONDARY_LISTING_URLS": "NONE",
+            "DATA_VERIFICATION_DATE": "2026-12-26",
+            "SOURCES_USED": "Zillow | Redfin",
+            "MONTHLY_RENT_USD": rent,
+            "ESTIMATED_RENT_USD": extras.get("ESTIMATED_RENT_USD", "N/A"),
+            "SECURITY_DEPOSIT_USD": extras.get("SECURITY_DEPOSIT_USD", "$3,450"),
+            "APPLICATION_FEE_USD": "N/A",
+            "LEASE_DURATION_OPTIONS": "12 months",
+            "AVAILABLE_DATE": extras.get("AVAILABLE_DATE", "Immediate"),
+            "MOVE_IN_SPECIALS": "NONE",
+            "UTILITIES_INCLUDED": extras.get("UTILITIES_INCLUDED", "Water | Trash"),
+            "UTILITIES_TENANT_PAYS": "Gas | Electric",
+            "HOA_FEE_TENANT_RESPONSIBILITY": "N/A",
+            "RENTERS_INSURANCE_REQUIRED": "Yes",
+            "MIN_CREDIT_SCORE_REQUIRED": "N/A",
+            "INCOME_REQUIREMENT": "3x monthly rent",
+            "SMOKING_POLICY": "No Smoking",
+            "AB_1482_RENT_CAP_STATUS": "Unknown / Verify with Landlord",
+            "LOCAL_RENT_CONTROL_ORDINANCE": "N/A",
+            "SECURITY_DEPOSIT_CA_LEGAL_CAP_NOTE": "N/A",
+            "PROPERTY_TYPE": extras.get("PROPERTY_TYPE", "Single-Family Home"),
+            "BEDROOMS": extras.get("BEDROOMS", "3"),
+            "BATHROOMS_TOTAL": extras.get("BATHROOMS_TOTAL", "2"),
+            "BATHROOMS_BREAKDOWN": "2 Full",
+            "LIVING_AREA_SQFT": extras.get("LIVING_AREA_SQFT", "1450"),
+            "LOT_SIZE": "N/A",
+            "YEAR_BUILT": extras.get("YEAR_BUILT", "1998"),
+            "STORIES": "1",
+            "FURNISHED_STATUS": "Unfurnished",
+            "FLOORING": "Hardwood",
+            "HEATING": "Central Forced Air",
+            "COOLING_AC": "Central AC",
+            "LAUNDRY": "In-Unit Washer/Dryer",
+            "APPLIANCES_INCLUDED": extras.get("APPLIANCES_INCLUDED", "Refrigerator | Dishwasher"),
+            "FIREPLACE": "No",
+            "OUTDOOR_SPACE": "Fenced Yard",
+            "POOL_OR_SPA": "None",
+            "ACCESSIBILITY_FEATURES": "N/A",
+            "SOLAR_PANELS": "N/A",
+            "PARKING_TYPE": extras.get("PARKING_TYPE", "Attached Garage"),
+            "PARKING_SPACES_COUNT": "2",
+            "PARKING_FEE_MONTHLY_USD": "$0 / Included",
+            "EV_CHARGING": "NONE",
+            "PETS_ALLOWED": extras.get("PETS_ALLOWED", "Yes"),
+            "PET_DEPOSIT_USD": extras.get("PET_DEPOSIT_USD", "N/A"),
+            "PET_RENT_MONTHLY_USD": "N/A",
+            "PET_RESTRICTIONS": "N/A",
+            "PRIMARY_IMAGE_URL": extras.get("PRIMARY_IMAGE_URL", "https://example.com/home.png"),
+            "ALL_IMAGE_URLS": extras.get("ALL_IMAGE_URLS", "https://example.com/home.png | https://example.com/yard.png"),
+            "FLOOR_PLAN_URLS": "NONE",
+            "VIRTUAL_TOUR_3D_URLS": extras.get("VIRTUAL_TOUR_3D_URLS", "https://example.com/tour"),
+            "VIDEO_TOUR_URLS": "NONE",
+            "STREET_VIEW_URL": "https://maps.google.com/?q=" + city.replace(" ", "+"),
+            "NEIGHBORHOOD_NAME": extras.get("NEIGHBORHOOD_NAME", "Midtown"),
+            "WALK_SCORE": "72 Walker's Paradise",
+            "TRANSIT_SCORE": "N/A",
+            "BIKE_SCORE": "N/A",
+            "ASSIGNED_ELEMENTARY_SCHOOL": "N/A",
+            "ASSIGNED_MIDDLE_SCHOOL": "N/A",
+            "ASSIGNED_HIGH_SCHOOL": "N/A",
+            "NEAREST_TRANSIT_AND_FREEWAYS": "N/A",
+            "INTERNET_PROVIDERS_AND_MAX_SPEED": "N/A",
+            "NEARBY_ESSENTIALS": "N/A",
+            "FEMA_FLOOD_ZONE": "N/A",
+            "CAL_FIRE_WILDFIRE_ZONE": "N/A",
+            "EARTHQUAKE_AND_LIQUEFACTION_RISK": "N/A",
+            "CLIMATE_RISK_SCORES": "N/A",
+            "PROPERTY_MANAGER_OR_BROKERAGE": "N/A",
+            "LISTING_CONTACT_PHONE": "N/A",
+            "LISTING_CONTACT_EMAIL_OR_URL": "N/A",
+            "ASSESSOR_OWNER_OF_RECORD": "N/A",
+            "ASSESSOR_PARCEL_NUMBER_APN": "N/A",
+            "RENTAL_AND_PRICE_HISTORY": "N/A",
+            "LISTING_DESCRIPTION_CLEAN": extras.get("LISTING_DESCRIPTION_CLEAN", "Bright rental with a fenced yard."),
+            "RED_FLAGS_OR_VERIFY_ITEMS": "NONE",
+        }
+        lines = [f"---PROPERTY_START [{index}]---"]
+        section_breaks = {
+            "INPUT_ADDRESS": "[SECTION_01_METADATA]",
+            "MONTHLY_RENT_USD": "[SECTION_02_PRICING_AND_LEASE_TERMS]",
+            "AB_1482_RENT_CAP_STATUS": "[SECTION_03_CALIFORNIA_TENANT_AND_LEGAL]",
+            "PROPERTY_TYPE": "[SECTION_04_PROPERTY_SPECIFICATIONS]",
+            "PARKING_TYPE": "[SECTION_05_PARKING_AND_EV]",
+            "PETS_ALLOWED": "[SECTION_06_PET_POLICY]",
+            "PRIMARY_IMAGE_URL": "[SECTION_07_MEDIA_AND_VIRTUAL_TOURS]",
+            "NEIGHBORHOOD_NAME": "[SECTION_08_NEIGHBORHOOD_COMMUTE_AND_CONNECTIVITY]",
+            "FEMA_FLOOD_ZONE": "[SECTION_09_CALIFORNIA_HAZARDS_AND_ENVIRONMENT]",
+            "PROPERTY_MANAGER_OR_BROKERAGE": "[SECTION_10_OWNERSHIP_AND_MANAGEMENT]",
+            "LISTING_DESCRIPTION_CLEAN": "[SECTION_11_SUMMARY_AND_RENTER_NOTES]",
+        }
+        for key, value in values.items():
+            if key in section_breaks:
+                lines.append(section_breaks[key])
+            lines.append(f"{key}: {value}")
+        lines.append(f"---PROPERTY_END [{index}]---")
+        return "\n".join(lines)
+
+    def _report(self, properties):
+        body = [
+            "===BEGIN_CALIFORNIA_RENTAL_REPORT===",
+            "REPORT_VERSION: 1.0",
+            "STATE: California",
+            "GENERATED_DATE_UTC: 2026-12-26",
+            f"TOTAL_PROPERTIES: {len(properties)}",
+            "",
+        ]
+        body.extend(properties)
+        body.append("===END_CALIFORNIA_RENTAL_REPORT===")
+        return "\n".join(body)
+
+    def test_txt_report_single_and_multi_import(self):
+        token = self.login()
+        single = self._report([
+            self._report_property(1, "100 Main St, Sacramento, CA", "Sacramento", "95814"),
+        ])
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": single, "status": "pending"},
+        )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(house["city"], "Sacramento")
+        self.assertEqual(house["zip_code"], "95814")
+        self.assertEqual(house["rent_price"], 3450)
+        self.assertEqual(house["beds"], 3)
+        self.assertEqual(house["baths"], 2)
+        self.assertEqual(house["status"], "pending")
+        self.assertIn("COUNTY: Sacramento", house["ai_notes"])
+        self.assertTrue(house["pet_friendly"])
+        self.assertEqual(house["virtual_tour_url"], "https://example.com/tour")
+        self.assertTrue(house["has_virtual_tour"])
+        self.assertTrue(house["virtual_tour_enabled"])
+
+        multi = self._report([
+            self._report_property(1, "10 First St, Oakland, CA", "Oakland", "94611", rent="$2,800"),
+            self._report_property(2, "20 Second St, Berkeley, CA", "Berkeley", "94704", rent="N/A", extras={"ESTIMATED_RENT_USD": "$3,100"}),
+        ])
+        listed = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": multi, "status": "delisted"},
+        )
+        self.assertEqual(listed.status_code, 201, listed.get_json())
+        self.assertEqual(listed.get_json()["count"], 2)
+        self.assertEqual(listed.get_json()["status"], "delisted")
+        houses = self.client.get("/api/admin/houses", headers=self.auth(token)).get_json()["houses"]
+        berkeley = next(item for item in houses if item["city"] == "Berkeley")
+        self.assertEqual(berkeley["status"], "delisted")
+        self.assertEqual(berkeley["rent_price"], 3100)
+
+    def test_txt_report_code_fences_file_upload_and_na_none(self):
+        token = self.login()
+        report = self._report([
+            self._report_property(
+                1,
+                "55 Pine Ave, Long Beach, CA",
+                "Long Beach",
+                "90802",
+                extras={
+                    "PETS_ALLOWED": "N/A",
+                    "PRIMARY_IMAGE_URL": "NONE",
+                    "ALL_IMAGE_URLS": "NONE",
+                    "VIRTUAL_TOUR_3D_URLS": "NONE",
+                    "PARKING_TYPE": "N/A",
+                    "NEIGHBORHOOD_NAME": "N/A",
+                },
+            )
+        ])
+        fenced = "```text\n" + report + "\n```"
+        pasted = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": fenced},
+        )
+        self.assertEqual(pasted.status_code, 201, pasted.get_json())
+        house = pasted.get_json()["created"][0]["house"]
+        self.assertEqual(house["city"], "Long Beach")
+        self.assertEqual(house["pet_policy"], "")
+        self.assertNotIn("N/A", house["parking"])
+        self.assertNotIn("Attached Garage", house["parking"])
+        self.assertEqual(house["neighborhood"], "")
+        self.assertEqual(house["photo_urls"], [])
+        self.assertEqual(house["virtual_tour_url"], "")
+        self.assertFalse(house["has_virtual_tour"])
+        self.assertFalse(house["virtual_tour_enabled"])
+        self.assertNotIn("NONE", house["ai_notes"])
+
+        upload = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            data={
+                "status": "pending",
+                "file": (io.BytesIO(report.encode("utf-8")), "california_rental_report.txt"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(upload.status_code, 201, upload.get_json())
+        self.assertEqual(upload.get_json()["format"], "report")
+        self.assertEqual(upload.get_json()["count"], 1)
+
+    def test_txt_report_malformed_input_errors(self):
+        token = self.login()
+        empty = self.client.post("/api/admin/import", headers=self.auth(token), json={"text": ""})
+        self.assertEqual(empty.status_code, 400)
+        self.assertIn("Paste", empty.get_json()["error"])
+        not_report = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": "not a report", "format": "report"},
+        )
+        self.assertEqual(not_report.status_code, 400)
+        self.assertIn("does not look like a California rental .txt report", not_report.get_json()["error"])
+        self.assertNotIn("Could not parse pasted JSON", not_report.get_json()["error"])
+        malformed = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": "===BEGIN_CALIFORNIA_RENTAL_REPORT===\nTOTAL_PROPERTIES: 1\n===END_CALIFORNIA_RENTAL_REPORT==="},
+        )
+        self.assertEqual(malformed.status_code, 422)
+        payload = malformed.get_json()
+        self.assertFalse(payload["ok"])
+        self.assertIn("property blocks", payload["error"].lower())
+        self.assertTrue(payload.get("diagnostics", {}).get("errors"))
+        missing_address = self._report([
+            self._report_property(1, "100 Main St, Sacramento, CA", "Sacramento", "95814").replace(
+                "INPUT_ADDRESS: 100 Main St, Sacramento, CA",
+                "INPUT_ADDRESS: N/A",
+            ).replace(
+                "NORMALIZED_ADDRESS: 100 Main St, Sacramento, CA 95814",
+                "NORMALIZED_ADDRESS: N/A",
+            )
+        ])
+        bad_property = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": missing_address},
+        )
+        self.assertEqual(bad_property.status_code, 422)
+        bad_payload = bad_property.get_json()
+        self.assertTrue(bad_payload.get("diagnostics", {}).get("errors"))
+        self.assertTrue(any("missing" in str(item).lower() for item in bad_payload["diagnostics"]["errors"]))
+
+    def test_gemini_lookup_parses_txt_report_and_thought_parts(self):
+        token = self.login()
+        report = self._report([
+            self._report_property(1, "100 Main St, Sacramento, CA", "Sacramento", "95814"),
+        ])
+
+        def fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "generativelanguage.googleapis.com" in url:
+                body = json.loads(req.data.decode("utf-8"))
+                self.assertGreaterEqual(body["generationConfig"]["maxOutputTokens"], 8192)
+                self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", body["contents"][0]["parts"][0]["text"])
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {
+                                    "parts": [
+                                        {"thought": True, "text": "I should search Zillow first."},
+                                        {"text": "```text\n" + report + "\n```"},
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                )
+            if "home.png" in url or "yard.png" in url:
+                return FakeResponse(TINY_PNG, content_type="image/png")
+            raise OSError("blocked")
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            res = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "100 Main St, Sacramento, CA"},
+            )
+        self.assertEqual(res.status_code, 201, res.get_json())
+        house = res.get_json()["house"]
+        self.assertEqual(house["city"], "Sacramento")
+        self.assertEqual(house["rent_price"], 3450)
+        self.assertGreaterEqual(res.get_json()["photos_downloaded"], 1)
+
+    def test_gemini_lookup_error_handling_and_logging(self):
+        token = self.login()
+
+        def fake_urlopen(req, timeout=10):
+            from urllib.error import HTTPError
+
+            raise HTTPError(
+                req.full_url,
+                403,
+                "forbidden",
+                hdrs=None,
+                fp=io.BytesIO(b'{"error":{"message":"API key not valid. Please pass a valid API key."}}'),
+            )
+
+        with patch("app.urlopen", side_effect=fake_urlopen):
+            with self.assertLogs("openporch", level="WARNING") as captured:
+                res = self.client.post(
+                    "/api/admin/lookup",
+                    headers=self.auth(token),
+                    json={"address": "100 Main St, Sacramento, CA"},
+                )
+        self.assertEqual(res.status_code, 502)
+        payload = res.get_json()
+        self.assertFalse(payload["ok"])
+        self.assertIn("GEMINI_API_KEY", payload["error"])
+        blob = "\n".join(captured.output)
+        self.assertIn("gemini", blob.lower())
+        self.assertNotIn("test-gemini-key", blob)
+
+        missing = self.client.post("/api/admin/lookup", headers=self.auth(token), json={"address": ""})
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("Address is required", missing.get_json()["error"])
+
+    def _publish_admin_house(self, token, house_id):
+        approved = self.client.post(
+            f"/api/admin/houses/{house_id}/approve",
+            headers=self.auth(token),
+            json={"publish": True},
+        )
+        self.assertEqual(approved.status_code, 200)
+        return approved.get_json()["house"]
+
+    def test_virtual_tour_toggle_defaults_and_public_flag(self):
+        token = self.login()
+        no_tour = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "No tour home",
+                "address": "1 Quiet St",
+                "city": "Fresno",
+                "amenities": ["Tour available"],
+                "virtual_tour_url": "",
+                "status": "pending",
+            },
+        )
+        self.assertEqual(no_tour.status_code, 201)
+        no_tour_house = no_tour.get_json()["house"]
+        self.assertFalse(no_tour_house["has_virtual_tour"])
+        self.assertFalse(no_tour_house["virtual_tour_enabled"])
+        self._publish_admin_house(token, no_tour_house["id"])
+        public_none = self.client.get("/api/houses/" + no_tour_house["id"]).get_json()["house"]
+        self.assertFalse(public_none["has_virtual_tour"])
+        self.assertEqual(public_none["virtual_tour_url"], "")
+
+        imported = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={
+                "text": self._report([
+                    self._report_property(
+                        1,
+                        "55 Pine Ave, Long Beach, CA",
+                        "Long Beach",
+                        "90802",
+                        extras={"VIRTUAL_TOUR_3D_URLS": "N/A", "VIDEO_TOUR_URLS": "https://example.com/video"},
+                    )
+                ])
+            },
+        )
+        imported_house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(imported_house["virtual_tour_url"], "")
+        self.assertFalse(imported_house["has_virtual_tour"])
+
+        with_tour = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Tour home",
+                "address": "88 Willow St",
+                "city": "San Jose",
+                "virtual_tour_url": "https://example.com/tour",
+                "status": "pending",
+            },
+        )
+        tour_house = with_tour.get_json()["house"]
+        self.assertTrue(tour_house["has_virtual_tour"])
+        self.assertTrue(tour_house["virtual_tour_enabled"])
+        self._publish_admin_house(token, tour_house["id"])
+        public_tour = self.client.get("/api/houses/" + tour_house["id"]).get_json()["house"]
+        self.assertTrue(public_tour["has_virtual_tour"])
+        self.assertEqual(public_tour["virtual_tour_url"], "https://example.com/tour")
+        filtered = self.client.get("/api/houses?has_virtual_tour=1").get_json()
+        ids = {item["id"] for item in filtered["houses"]}
+        self.assertIn(tour_house["id"], ids)
+        self.assertNotIn(no_tour_house["id"], ids)
+
+        disabled = self.client.put(
+            f"/api/admin/houses/{tour_house['id']}",
+            headers=self.auth(token),
+            json={"virtual_tour_url": "https://example.com/tour", "virtual_tour_enabled": False},
+        )
+        self.assertFalse(disabled.get_json()["house"]["has_virtual_tour"])
+        public_disabled = self.client.get("/api/houses/" + tour_house["id"]).get_json()["house"]
+        self.assertFalse(public_disabled["has_virtual_tour"])
+
+        cleared = self.client.put(
+            f"/api/admin/houses/{tour_house['id']}",
+            headers=self.auth(token),
+            json={"virtual_tour_url": "NONE", "virtual_tour_enabled": True},
+        )
+        cleared_house = cleared.get_json()["house"]
+        self.assertEqual(cleared_house["virtual_tour_url"], "")
+        self.assertFalse(cleared_house["has_virtual_tour"])
+        self.assertFalse(cleared_house["virtual_tour_enabled"])
+
+    def test_import_downloads_report_images_or_marks_none_found(self):
+        token = self.login()
+        report = self._report([
+            self._report_property(1, "100 Main St, Sacramento, CA", "Sacramento", "95814"),
+        ])
+
+        def fake_ok(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "home.png" in url or "yard.png" in url:
+                return FakeResponse(TINY_PNG, content_type="image/png")
+            raise OSError("blocked")
+
+        with patch("app.urlopen", side_effect=fake_ok):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        payload = imported.get_json()
+        house = payload["created"][0]["house"]
+        self.assertGreaterEqual(payload["created"][0]["photos_downloaded"], 1)
+        self.assertFalse(payload["created"][0]["no_images_found"])
+        self.assertFalse(house["no_images_found"])
+        self.assertTrue(house["photos"])
+        self.assertTrue((Path(self.app.config["UPLOAD_DIR"]) / house["photos"][0]["filename"]).exists())
+
+        missing = self._report([
+            self._report_property(
+                1,
+                "55 Pine Ave, Long Beach, CA",
+                "Long Beach",
+                "90802",
+                extras={"PRIMARY_IMAGE_URL": "NONE", "ALL_IMAGE_URLS": "N/A"},
+            )
+        ])
+        none_found = self.client.post(
+            "/api/admin/import",
+            headers=self.auth(token),
+            json={"text": missing, "status": "delisted"},
+        )
+        self.assertEqual(none_found.status_code, 201, none_found.get_json())
+        none_payload = none_found.get_json()
+        none_house = none_payload["created"][0]["house"]
+        self.assertEqual(none_house["status"], "delisted")
+        self.assertEqual(none_house["photos"], [])
+        self.assertTrue(none_house["no_images_found"])
+        self.assertTrue(none_payload["created"][0]["no_images_found"])
+        self.assertEqual(none_payload["image_status"], "No images found")
+        self.assertEqual(none_payload["houses_without_images"], 1)
+
+        failing = self._report([
+            self._report_property(
+                1,
+                "9 Fail St, Fresno, CA",
+                "Fresno",
+                "93721",
+                extras={
+                    "PRIMARY_IMAGE_URL": "https://example.com/missing.png",
+                    "ALL_IMAGE_URLS": "https://example.com/missing.png",
+                },
+            )
+        ])
+
+        def fake_fail(req, timeout=10):
+            raise OSError("blocked")
+
+        with patch("app.urlopen", side_effect=fake_fail):
+            with self.assertLogs("openporch", level="WARNING") as captured:
+                failed = self.client.post(
+                    "/api/admin/import",
+                    headers=self.auth(token),
+                    json={"text": failing},
+                )
+        self.assertEqual(failed.status_code, 201, failed.get_json())
+        failed_payload = failed.get_json()
+        failed_house = failed_payload["created"][0]["house"]
+        self.assertEqual(failed_house["city"], "Fresno")
+        self.assertEqual(failed_house["photos"], [])
+        self.assertTrue(failed_house["no_images_found"])
+        self.assertTrue(failed_payload["created"][0]["no_images_found"])
+        self.assertEqual(failed_payload["image_status"], "No images found")
+        self.assertTrue(failed_payload["created"][0]["photos_skipped"])
+        blob = "\n".join(captured.output)
+        self.assertIn("image download failed", blob)
+        self.assertNotIn("test-gemini-key", blob)
 
     def _solve_robot(self):
         challenge = self.client.get("/api/auth/robot-challenge").get_json()
@@ -913,6 +1517,98 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(fresh.status_code, 200)
         stats = self.client.get("/api/admin/stats", headers=self.auth(fresh.get_json()["token"]))
         self.assertEqual(stats.status_code, 200)
+
+    def test_user_signup_login_and_saved_houses(self):
+        house_id = self._publish_house(title="Save Me House", address="15 Save St", city="Oakland")
+        denied = self.client.post("/api/users/saved-houses", json={"house_id": house_id})
+        self.assertEqual(denied.status_code, 401)
+        short = self.client.post("/api/users/signup", json={"email": "saver@example.com", "password": "short"})
+        self.assertEqual(short.status_code, 400)
+        created = self.client.post("/api/users/signup", json={"email": "saver@example.com", "password": "save-pass-1"})
+        self.assertEqual(created.status_code, 201, created.get_json())
+        token = created.get_json()["token"]
+        me = self.client.get("/api/users/me", headers=self.auth(token))
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.get_json()["user"]["email"], "saver@example.com")
+        saved = self.client.post("/api/users/saved-houses", headers=self.auth(token), json={"house_id": house_id})
+        self.assertEqual(saved.status_code, 201, saved.get_json())
+        listed = self.client.get("/api/users/saved-houses", headers=self.auth(token)).get_json()
+        self.assertEqual(listed["ids"], [house_id])
+        removed = self.client.delete("/api/users/saved-houses/" + house_id, headers=self.auth(token))
+        self.assertEqual(removed.status_code, 200)
+        self.assertEqual(removed.get_json()["ids"], [])
+        login = self.client.post("/api/users/login", json={"email": "saver@example.com", "password": "save-pass-1"})
+        self.assertEqual(login.status_code, 200)
+        logout = self.client.post("/api/users/logout", headers=self.auth(login.get_json()["token"]))
+        self.assertEqual(logout.status_code, 200)
+        after = self.client.get("/api/users/me", headers=self.auth(login.get_json()["token"]))
+        self.assertEqual(after.status_code, 401)
+
+    def test_share_page_includes_open_graph_and_first_image(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Share Villa",
+                "address": "88 Willow St",
+                "city": "San Jose",
+                "zip_code": "95125",
+                "rent_price": 4200,
+                "beds": 3,
+                "baths": 2,
+                "sqft": 1450,
+                "status": "delisted",
+            },
+        )
+        house_id = created.get_json()["house"]["id"]
+        upload = self.client.post(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            data={
+                "photos": [
+                    (io.BytesIO(TINY_PNG), "cover.png"),
+                    (io.BytesIO(TINY_PNG), "second.png"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        photos = upload.get_json()["house"]["photos"]
+        self.client.put(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            json={"order": [photos[1]["id"], photos[0]["id"]]},
+        )
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+        public = self.client.get("/api/houses/" + house_id).get_json()["house"]
+        first = public["photos"][0]
+        self.assertTrue(first["cover"])
+        self.assertEqual(public["cover_url"], first["url"])
+        page = self.client.get("/share/" + house_id + "?site=https://example.com/openporch/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("text/html", page.content_type)
+        html = page.get_data(as_text=True)
+        self.assertIn('property="og:type" content="website"', html)
+        self.assertIn('property="og:title" content="Share Villa"', html)
+        self.assertIn("$4,200/mo", html)
+        self.assertIn("3 bd", html)
+        self.assertIn("2 ba", html)
+        self.assertIn("1450 sqft", html)
+        self.assertIn("San Jose", html)
+        self.assertIn('property="og:image" content="http://localhost' + first["url"] + '"', html)
+        self.assertIn('name="twitter:card" content="summary_large_image"', html)
+        self.assertIn('name="twitter:image"', html)
+        self.assertIn("window.location.replace", html)
+        self.assertIn("https://example.com/openporch/?house=" + house_id, html)
+        local = self.client.get("/share/" + house_id + "?site=http://127.0.0.1:8000/index.html")
+        self.assertIn("http://127.0.0.1:8000/index.html?house=" + house_id, local.get_data(as_text=True))
+        self.assertNotIn("http-equiv=\"refresh\"", html)
+        missing = self.client.get("/share/does-not-exist")
+        self.assertEqual(missing.status_code, 404)
 
 
 if __name__ == "__main__":

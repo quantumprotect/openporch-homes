@@ -35,7 +35,7 @@ export ADMIN_PASSWORD='...'
 export SECRET_KEY='...'
 export GEMINI_API_KEY='...'
 export CORS_ORIGINS='https://quantumprotect.github.io,http://localhost:8000'
-gunicorn -w 2 -b 127.0.0.1:5010 wsgi:application
+gunicorn -w 2 -b 127.0.0.1:5010 --timeout 120 wsgi:application
 ```
 
 Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Keep `DATA_DIR` and `UPLOAD_DIR` on persistent disk.
@@ -58,5 +58,12 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - After pulling this update, restart gunicorn so the new endpoints and `view_count` column migration run. Keep `backend/site_design.json` with the backend. No sample listings are seeded.
 - New public endpoints: `/api/areas`, `/api/geo`, `/api/houses/showcase`.
 - New admin endpoints: `/api/admin/houses/bulk-approve`, `/api/admin/houses/bulk-status`, `/api/admin/ai-prompt`, `/api/admin/import`.
+- `/api/admin/ai-prompt` now returns the California rental `.txt` report prompt. `/api/admin/import` accepts pasted JSON, a pasted `.txt` report, or a `.txt` file upload, and can send houses to pending review or the unlisted house list.
+- Gemini lookup now requests that same `.txt` report, skips thought parts, and allows a larger output budget. Keep `GEMINI_API_KEY` set. Optional: `GEMINI_TIMEOUT_SECONDS` (default 120), `GEMINI_MAX_OUTPUT_TOKENS` (default 16384), `LOG_LEVEL`.
+- Restart gunicorn with `--timeout 120` (or higher) so grounded lookups are not killed by the default 30-second worker timeout. If nginx or Caddy sits in front, raise `proxy_read_timeout` to match.
 - If nginx or Caddy sits in front of gunicorn, forward `CF-Connecting-IP` or `X-Forwarded-For` so visitor location lookup can see the real client IP.
 - Existing SQLite databases gain a `view_count` column automatically on startup.
+- Existing SQLite databases also gain a `virtual_tour_enabled` column. Houses with a valid `http(s)` virtual tour URL are enabled; houses without a tour link stay off.
+- Import and Gemini lookup download `PRIMARY_IMAGE_URL` / `ALL_IMAGE_URLS` into local uploads. Failed or missing image URLs do not block house creation; Admin shows **No images found** so photos can be added later.
+- Set `PUBLIC_SITE_URL` to the live frontend origin, for example `https://quantumprotect.github.io/openporch-homes/`. Share links are served from the API at `/share/<house_id>` so Facebook and other crawlers can read Open Graph tags. Human visitors are sent on to `PUBLIC_SITE_URL?house=<house_id>`.
+- New public account endpoints: `/api/users/signup`, `/api/users/login`, `/api/users/logout`, `/api/users/me`, `/api/users/saved-houses`.

@@ -1,7 +1,7 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null };
 
   const $ = (id) => document.getElementById(id);
   const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
@@ -24,8 +24,27 @@
       logout();
       throw new Error("Please sign in again.");
     }
-    if (!res.ok) throw new Error(data.error || "Request failed");
+    if (!res.ok) {
+      const details = [];
+      (data.errors || []).forEach((item) => {
+        details.push(typeof item === "string" ? item : (item.error || JSON.stringify(item)));
+      });
+      ((data.diagnostics && data.diagnostics.errors) || []).forEach((item) => details.push(item));
+      const extra = details.filter(Boolean).slice(0, 6).join(" ");
+      throw new Error([data.error || "Request failed", extra].filter(Boolean).join(" "));
+    }
     return data;
+  }
+
+  function showImportNotes(data) {
+    const notes = $("import-notes");
+    const items = [];
+    (data.warnings || []).forEach((item) => items.push(item));
+    (data.errors || []).forEach((item) => items.push(typeof item === "string" ? item : (item.error || "")));
+    ((data.diagnostics && data.diagnostics.warnings) || []).forEach((item) => items.push(item));
+    const unique = [...new Set(items.filter(Boolean))];
+    notes.hidden = !unique.length;
+    notes.innerHTML = unique.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
   }
 
   function showApp(loggedIn) {
@@ -85,8 +104,9 @@
           <strong>${escapeHtml(house.title || house.address || "Untitled house")}</strong>
           <div class="muted">${escapeHtml([house.address, house.city, house.status].filter(Boolean).join(" · "))}</div>
           <div class="view-count">${Number(house.view_count || 0)} view${Number(house.view_count || 0) === 1 ? "" : "s"}</div>
+          ${photos.length ? "" : `<div class="no-images-badge">No images found</div>`}
         </div>
-        ${photos[0] ? `<img class="thumb" src="${photoUrl(photos[0].url)}" alt="">` : ""}
+        ${photos[0] ? `<img class="thumb" src="${photoUrl(photos[0].url)}" alt="">` : `<div class="thumb thumb-empty">No images found</div>`}
       </div>
       <form class="editor" data-edit="${house.id}">
         ${HOUSE_FIELDS.map((field) => {
@@ -95,22 +115,35 @@
           return `<label class="field${full}"><span>${field.replaceAll("_", " ")}</span>${
             tag === "textarea"
               ? `<textarea name="${field}">${escapeHtml(fieldValue(house, field))}</textarea>`
-              : `<input name="${field}" value="${escapeHtml(fieldValue(house, field))}">`
+              : `<input name="${field}" value="${escapeHtml(fieldValue(house, field))}"${field === "virtual_tour_url" ? ' data-tour-url="' + house.id + '"' : ""}>`
           }</label>`;
         }).join("")}
-        <div class="full photos" data-photos="${house.id}">
-          ${photos.map((photo) => `<div class="photo-tile">
-            <img src="${photoUrl(photo.url)}" alt="">
-            <div class="row">
-              <button class="btn btn-secondary" type="button" data-cover="${house.id}" data-photo="${photo.id}">${photo.cover ? "Cover" : "Set cover"}</button>
-              <button class="btn btn-danger" type="button" data-delphoto="${house.id}" data-photo="${photo.id}">Remove</button>
-            </div>
-          </div>`).join("")}
-        </div>
-        <div class="full row">
-          <input type="file" accept="image/*" multiple data-upload="${house.id}">
-          <input type="url" placeholder="Paste image URL" data-url="${house.id}">
-          <button class="btn btn-secondary" type="button" data-addurl="${house.id}">Add photo URL</button>
+        <label class="choice full tour-toggle">
+          <input type="checkbox" name="virtual_tour_enabled" data-tour-toggle="${house.id}" ${house.has_virtual_tour ? "checked" : ""} ${house.virtual_tour_url ? "" : "disabled"}>
+          Virtual tour available
+        </label>
+        <div class="full photo-manager">
+          <div class="photo-manager-head">
+            <strong>Photos</strong>
+            <span class="muted">Drag to rearrange, or use Move left / Move right. Position 1 is the cover photo.</span>
+          </div>
+          <div class="photos" data-photos="${house.id}">
+            ${photos.map((photo, index) => `<div class="photo-tile${index === 0 ? " is-cover" : ""}" draggable="true" data-photo-tile="${photo.id}" data-house="${house.id}">
+              <div class="photo-pos">${index === 0 ? "Cover · #1" : "#" + (index + 1)}</div>
+              <img src="${photoUrl(photo.url)}" alt="">
+              <div class="photo-actions">
+                <button class="btn btn-secondary" type="button" data-move="${house.id}" data-photo="${photo.id}" data-dir="-1" ${index === 0 ? "disabled" : ""}>Move left</button>
+                <button class="btn btn-secondary" type="button" data-move="${house.id}" data-photo="${photo.id}" data-dir="1" ${index === photos.length - 1 ? "disabled" : ""}>Move right</button>
+                <button class="btn btn-secondary" type="button" data-cover="${house.id}" data-photo="${photo.id}">${index === 0 ? "Cover" : "Make Cover"}</button>
+                <button class="btn btn-danger" type="button" data-delphoto="${house.id}" data-photo="${photo.id}">Remove</button>
+              </div>
+            </div>`).join("") || `<p class="muted">No photos yet. Upload files or paste image URLs below.</p>`}
+          </div>
+          <div class="photo-add">
+            <label class="field"><span>Upload photos</span><input type="file" accept="image/*" multiple data-upload="${house.id}"></label>
+            <label class="field"><span>Paste image URL(s), one per line</span><textarea data-url="${house.id}" placeholder="https://example.com/photo-1.jpg&#10;https://example.com/photo-2.jpg"></textarea></label>
+            <button class="btn btn-secondary" type="button" data-addurl="${house.id}">Add photo URL(s)</button>
+          </div>
         </div>
         <div class="full row">
           <button class="btn btn-primary" type="submit">Save changes</button>
@@ -120,6 +153,7 @@
             <button class="btn btn-danger" type="button" data-discard="${house.id}">Discard</button>
           ` : `
             <button class="btn btn-secondary" type="button" data-toggle="${house.id}" data-status="${house.status}">${house.status === "public" ? "Delist" : "List Publicly"}</button>
+            <button class="btn btn-secondary" type="button" data-share="${house.id}">Share Listing</button>
             <button class="btn btn-danger" type="button" data-delete="${house.id}">Delete</button>
           `}
         </div>
@@ -250,6 +284,7 @@
       payload[field] = form.elements[field].value;
     });
     payload.amenities = payload.amenities.split(",").map((item) => item.trim()).filter(Boolean);
+    payload.virtual_tour_enabled = Boolean(form.elements.virtual_tour_enabled && form.elements.virtual_tour_enabled.checked && payload.virtual_tour_url);
     await api("/api/admin/houses/" + id, { method: "PUT", body: JSON.stringify(payload) });
   }
 
@@ -268,6 +303,7 @@
       localStorage.setItem(TOKEN_KEY, state.token);
       showApp(true);
       await refreshStats();
+      await loadPromptTemplate().catch(() => {});
     } catch (err) {
       $("login-error").hidden = false;
       $("login-error").textContent = err.message;
@@ -285,7 +321,7 @@
     $("lookup-status").textContent = "Looking up address…";
     try {
       const data = await api("/api/admin/lookup", { method: "POST", body: JSON.stringify({ address: $("lookup-address").value.trim() }) });
-      $("lookup-status").textContent = "Added to pending review. Photos downloaded: " + data.photos_downloaded + ".";
+      $("lookup-status").textContent = "Added to pending review. " + (data.image_status || ("Photos downloaded: " + data.photos_downloaded + ".")) + ((data.warnings || []).length ? " Warnings: " + data.warnings.join(" ") : "");
       await refreshStats();
     } catch (err) {
       $("lookup-status").textContent = err.message;
@@ -298,48 +334,145 @@
     $("batch-status").textContent = "Looking up " + addresses.length + " addresses…";
     try {
       const data = await api("/api/admin/lookup-batch", { method: "POST", body: JSON.stringify({ addresses }) });
-      $("batch-status").textContent = data.succeeded + " succeeded, " + data.failed + " failed.";
+      const failed = (data.results || []).filter((item) => !item.ok).map((item) => item.address + ": " + item.error);
+      $("batch-status").textContent = data.succeeded + " succeeded, " + data.failed + " failed." + (failed.length ? " " + failed.join(" · ") : "");
       await refreshStats();
     } catch (err) {
       $("batch-status").textContent = err.message;
     }
   });
 
-  $("prompt-mode-single").addEventListener("click", () => {
-    $("prompt-mode-single").setAttribute("aria-pressed", "true");
-    $("prompt-mode-multi").setAttribute("aria-pressed", "false");
-    $("prompt-addresses").placeholder = "123 Main St, Oakland, CA";
-  });
-  $("prompt-mode-multi").addEventListener("click", () => {
-    $("prompt-mode-single").setAttribute("aria-pressed", "false");
-    $("prompt-mode-multi").setAttribute("aria-pressed", "true");
-    $("prompt-addresses").placeholder = "123 Main St, Oakland, CA\n88 Willow St, San Jose, CA";
-  });
-  $("prompt-generate").addEventListener("click", async () => {
-    const addresses = $("prompt-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
-    $("import-status").textContent = "Generating prompt…";
-    try {
-      const data = await api("/api/admin/ai-prompt", { method: "POST", body: JSON.stringify({ addresses }) });
-      $("prompt-output").value = data.prompt || "";
-      $("import-status").textContent = data.mode === "multiple" ? "Multiple-house prompt ready." : "Single-house prompt ready.";
-    } catch (err) {
-      $("import-status").textContent = err.message;
+  function promptAddressValues() {
+    return [...document.querySelectorAll(".prompt-address")].map((input) => input.value.trim()).filter(Boolean);
+  }
+
+  function fillPromptTemplate(addresses) {
+    const template = state.promptTemplate || $("prompt-output").value || "";
+    const lines = (addresses.length ? addresses : ["<Paste California Address 1 here>"]).map((address, index) => (index + 1) + ". " + address);
+    const block = "[ADDRESSES_START]\n" + lines.join("\n") + "\n[ADDRESSES_END]";
+    const start = template.lastIndexOf("[ADDRESSES_START]");
+    const end = template.lastIndexOf("[ADDRESSES_END]");
+    if (start >= 0 && end > start && template.slice(start, end).includes("\n")) {
+      return (template.slice(0, start) + block + template.slice(end + "[ADDRESSES_END]".length)).trim();
     }
+    return (template.trim() + "\n\n" + block).trim();
+  }
+
+  function renderPromptLive() {
+    $("prompt-output").value = fillPromptTemplate(promptAddressValues());
+  }
+
+  function setAddressRows(addresses) {
+    const list = $("prompt-address-list");
+    const values = addresses.length ? addresses : [""];
+    list.innerHTML = values.map((address, index) => `<div class="prompt-address-row">
+      <label class="field"><span>Address ${index + 1}</span><input class="prompt-address" type="text" value="${escapeHtml(address)}" placeholder="123 Main St, Oakland, CA" autocomplete="street-address"></label>
+      ${values.length > 1 ? `<button class="btn btn-secondary" type="button" data-remove-address="${index}">Remove</button>` : ""}
+    </div>`).join("");
+    $("prompt-addresses").value = values.filter(Boolean).join("\n");
+    renderPromptLive();
+  }
+
+  async function loadPromptTemplate() {
+    const data = await api("/api/admin/ai-prompt");
+    state.promptTemplate = data.template || data.prompt || "";
+    renderPromptLive();
+  }
+
+  $("prompt-add-address").addEventListener("click", () => {
+    const addresses = [...document.querySelectorAll(".prompt-address")].map((input) => input.value);
+    addresses.push("");
+    setAddressRows(addresses);
+    const inputs = document.querySelectorAll(".prompt-address");
+    inputs[inputs.length - 1].focus();
+  });
+  $("prompt-address-list").addEventListener("input", (event) => {
+    const input = event.target.closest(".prompt-address");
+    if (!input) return;
+    if (input.value.includes("\n")) {
+      const pasted = input.value.split("\n").map((line) => line.trim()).filter(Boolean);
+      const others = [...document.querySelectorAll(".prompt-address")].filter((node) => node !== input).map((node) => node.value.trim()).filter(Boolean);
+      setAddressRows(others.concat(pasted));
+      return;
+    }
+    $("prompt-addresses").value = promptAddressValues().join("\n");
+    renderPromptLive();
+  });
+  $("prompt-address-list").addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-remove-address]");
+    if (!remove) return;
+    const index = Number(remove.getAttribute("data-remove-address"));
+    const addresses = [...document.querySelectorAll(".prompt-address")].map((input) => input.value);
+    addresses.splice(index, 1);
+    setAddressRows(addresses);
+  });
+  $("prompt-addresses").addEventListener("input", () => {
+    const addresses = $("prompt-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
+    setAddressRows(addresses.length ? addresses : [""]);
   });
   $("prompt-copy").addEventListener("click", async () => {
+    renderPromptLive();
+    const button = $("prompt-copy");
     try {
       await navigator.clipboard.writeText($("prompt-output").value);
-      $("import-status").textContent = "Prompt copied.";
+      button.textContent = "Copied";
+      $("prompt-copy-status").hidden = false;
     } catch (_err) {
+      $("prompt-output").focus();
       $("prompt-output").select();
-      $("import-status").textContent = "Select and copy the prompt.";
+      button.textContent = "Select and copy";
+      $("prompt-copy-status").hidden = false;
+      $("prompt-copy-status").textContent = "Clipboard access was blocked. The prompt is selected so you can copy it.";
     }
+    clearTimeout(state.copyTimer);
+    state.copyTimer = setTimeout(() => {
+      button.textContent = "Copy Prompt";
+      $("prompt-copy-status").hidden = true;
+      $("prompt-copy-status").textContent = "Copied. Paste this prompt into any AI, then import the .txt report below.";
+    }, 2200);
   });
+  function setImportMode(mode) {
+    const report = mode !== "json";
+    $("import-mode-report").setAttribute("aria-pressed", report ? "true" : "false");
+    $("import-mode-json").setAttribute("aria-pressed", report ? "false" : "true");
+    $("import-paste-label").textContent = report ? "Paste AI .txt report" : "Paste AI JSON";
+    $("import-json").placeholder = report
+      ? "Paste the California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."
+      : '{"title":"..."} or [{"title":"..."}]';
+    $("import-file").disabled = !report;
+  }
+  $("import-mode-report").addEventListener("click", () => setImportMode("report"));
+  $("import-mode-json").addEventListener("click", () => setImportMode("json"));
+
   $("import-houses").addEventListener("click", async () => {
     $("import-status").textContent = "Importing…";
+    $("import-notes").hidden = true;
+    const destination = $("import-destination").value;
+    const file = $("import-file").files[0];
     try {
-      const data = await api("/api/admin/import", { method: "POST", body: JSON.stringify({ text: $("import-json").value }) });
-      $("import-status").textContent = data.count + " house" + (data.count === 1 ? "" : "s") + " imported to pending review.";
+      let data;
+      if (file && $("import-mode-report").getAttribute("aria-pressed") === "true") {
+        const body = new FormData();
+        body.append("file", file);
+        body.append("status", destination);
+        body.append("format", "report");
+        data = await api("/api/admin/import", { method: "POST", body });
+      } else {
+        const reportMode = $("import-mode-report").getAttribute("aria-pressed") === "true";
+        data = await api("/api/admin/import", {
+          method: "POST",
+          body: JSON.stringify({
+            text: $("import-json").value,
+            status: destination,
+            format: reportMode ? "report" : "json",
+          }),
+        });
+      }
+      const where = data.status === "delisted" ? "the house list" : "pending review";
+      const missing = data.houses_without_images || 0;
+      $("import-status").textContent = data.count + " house" + (data.count === 1 ? "" : "s") + " imported to " + where + ". " + (data.image_status || "") + (missing ? " Add photos from the house editor." : "");
+      showImportNotes(data);
+      $("import-file").value = "";
       await refreshStats();
     } catch (err) {
       $("import-status").textContent = err.message;
@@ -413,7 +546,9 @@
     const discard = event.target.closest("[data-discard]");
     const toggle = event.target.closest("[data-toggle]");
     const del = event.target.closest("[data-delete]");
+    const share = event.target.closest("[data-share]");
     const cover = event.target.closest("[data-cover]");
+    const move = event.target.closest("[data-move]");
     const delphoto = event.target.closest("[data-delphoto]");
     const addurl = event.target.closest("[data-addurl]");
     const saveApp = event.target.closest("[data-save-app]");
@@ -441,10 +576,14 @@
         await api("/api/admin/houses/" + del.getAttribute("data-delete"), { method: "DELETE" });
         loadHouses();
       }
+      if (share) openShareListing(share.getAttribute("data-share"));
       if (cover) {
         const houseId = cover.getAttribute("data-cover");
         await api("/api/admin/houses/" + houseId + "/photos", { method: "PUT", body: JSON.stringify({ cover_id: cover.getAttribute("data-photo") }) });
         state.tab === "pending" ? loadPending() : loadHouses();
+      }
+      if (move) {
+        await moveHousePhoto(move.getAttribute("data-move"), move.getAttribute("data-photo"), Number(move.getAttribute("data-dir")));
       }
       if (delphoto) {
         await api("/api/admin/houses/" + delphoto.getAttribute("data-delphoto") + "/photos/" + delphoto.getAttribute("data-photo"), { method: "DELETE" });
@@ -453,7 +592,8 @@
       if (addurl) {
         const houseId = addurl.getAttribute("data-addurl");
         const input = document.querySelector('[data-url="' + houseId + '"]');
-        await api("/api/admin/houses/" + houseId + "/photos", { method: "POST", body: JSON.stringify({ url: input.value.trim() }) });
+        const urls = input.value.split(/\s+/).map((item) => item.trim()).filter(Boolean);
+        await api("/api/admin/houses/" + houseId + "/photos", { method: "POST", body: JSON.stringify({ photo_urls: urls }) });
         state.tab === "pending" ? loadPending() : loadHouses();
       }
       if (saveApp) {
@@ -477,6 +617,27 @@
     }
   });
 
+  function photoIdsForHouse(houseId) {
+    return [...document.querySelectorAll('[data-photos="' + houseId + '"] [data-photo-tile]')].map((tile) => tile.getAttribute("data-photo-tile"));
+  }
+
+  async function persistPhotoOrder(houseId, order, coverId) {
+    await api("/api/admin/houses/" + houseId + "/photos", {
+      method: "PUT",
+      body: JSON.stringify({ order, cover_id: coverId || order[0] }),
+    });
+    state.tab === "pending" ? loadPending() : loadHouses();
+  }
+
+  async function moveHousePhoto(houseId, photoId, direction) {
+    const order = photoIdsForHouse(houseId);
+    const index = order.indexOf(photoId);
+    const next = index + direction;
+    if (index < 0 || next < 0 || next >= order.length) return;
+    [order[index], order[next]] = [order[next], order[index]];
+    await persistPhotoOrder(houseId, order, order[0]);
+  }
+
   document.body.addEventListener("change", async (event) => {
     const input = event.target.closest("[data-upload]");
     if (!input || !input.files.length) return;
@@ -484,6 +645,106 @@
     [...input.files].forEach((file) => body.append("photos", file));
     await api("/api/admin/houses/" + input.getAttribute("data-upload") + "/photos", { method: "POST", body });
     state.tab === "pending" ? loadPending() : loadHouses();
+  });
+
+  let draggedPhoto = null;
+  document.body.addEventListener("dragstart", (event) => {
+    const tile = event.target.closest("[data-photo-tile]");
+    if (!tile) return;
+    draggedPhoto = { houseId: tile.getAttribute("data-house"), photoId: tile.getAttribute("data-photo-tile") };
+    tile.classList.add("dragging");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", draggedPhoto.photoId);
+  });
+  document.body.addEventListener("dragend", (event) => {
+    const tile = event.target.closest("[data-photo-tile]");
+    if (tile) tile.classList.remove("dragging");
+    document.querySelectorAll(".photo-tile.drop-target").forEach((node) => node.classList.remove("drop-target"));
+    draggedPhoto = null;
+  });
+  document.body.addEventListener("dragover", (event) => {
+    const tile = event.target.closest("[data-photo-tile]");
+    if (!tile || !draggedPhoto || tile.getAttribute("data-house") !== draggedPhoto.houseId) return;
+    event.preventDefault();
+    tile.classList.add("drop-target");
+  });
+  document.body.addEventListener("dragleave", (event) => {
+    const tile = event.target.closest("[data-photo-tile]");
+    if (tile) tile.classList.remove("drop-target");
+  });
+  document.body.addEventListener("drop", async (event) => {
+    const tile = event.target.closest("[data-photo-tile]");
+    if (!tile || !draggedPhoto || tile.getAttribute("data-house") !== draggedPhoto.houseId) return;
+    event.preventDefault();
+    const houseId = draggedPhoto.houseId;
+    const fromId = draggedPhoto.photoId;
+    const toId = tile.getAttribute("data-photo-tile");
+    const order = photoIdsForHouse(houseId);
+    const from = order.indexOf(fromId);
+    const to = order.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    order.splice(from, 1);
+    order.splice(to, 0, fromId);
+    try {
+      await persistPhotoOrder(houseId, order, order[0]);
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  document.body.addEventListener("input", (event) => {
+    const input = event.target.closest("[data-tour-url]");
+    if (!input) return;
+    const toggle = document.querySelector('[data-tour-toggle="' + input.getAttribute("data-tour-url") + '"]');
+    if (!toggle) return;
+    const hasUrl = /^https?:\/\//i.test(input.value.trim());
+    toggle.disabled = !hasUrl;
+    toggle.checked = hasUrl;
+  });
+
+  function publicSiteUrl() {
+    if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+      return location.origin + "/index.html";
+    }
+    return "https://quantumprotect.github.io/openporch-homes/";
+  }
+
+  function shareUrlFor(houseId) {
+    return API + "/share/" + houseId + "?site=" + encodeURIComponent(publicSiteUrl());
+  }
+
+  function openShareListing(houseId) {
+    const house = [...state.houses, ...state.pending].find((item) => item.id === houseId);
+    if (!house) return;
+    if (house.status !== "public") {
+      alert("Publish this house before sharing it. Social previews only work for public listings.");
+      return;
+    }
+    const photos = house.photos || [];
+    const image = photos[0] ? photoUrl(photos[0].url) : "";
+    const rent = house.rent_price == null ? "Rent on request" : ("$" + Number(house.rent_price).toLocaleString() + "/mo");
+    $("share-preview").innerHTML = `
+      ${image ? `<img src="${image}" alt="">` : `<div class="muted">No images found</div>`}
+      <strong>${escapeHtml(house.title || house.address)}</strong>
+      <div>${escapeHtml(rent)} · ${house.beds ?? "–"} bd · ${house.baths ?? "–"} ba · ${house.sqft ? house.sqft + " sqft" : "Sqft n/a"}</div>
+      <div class="muted">${escapeHtml([house.city, house.neighborhood].filter(Boolean).join(" · "))}</div>
+    `;
+    $("share-link").value = shareUrlFor(houseId);
+    $("share-status").hidden = true;
+    $("share-modal").hidden = false;
+  }
+
+  $("share-close").addEventListener("click", () => { $("share-modal").hidden = true; });
+  $("share-copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("share-link").value);
+      $("share-status").hidden = false;
+    } catch (_err) {
+      $("share-link").select();
+    }
+  });
+  $("share-open").addEventListener("click", () => {
+    window.open($("share-link").value, "_blank", "noopener");
   });
 
   $("house-search").addEventListener("input", loadHouses);
@@ -601,6 +862,7 @@
     try {
       await refreshStats();
       showApp(true);
+      await loadPromptTemplate().catch(() => {});
       state.chatTimer = setInterval(() => {
         refreshStats().catch(() => {});
         if (state.tab === "chat") loadThreads().catch(() => {});
