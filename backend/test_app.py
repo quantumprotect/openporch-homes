@@ -115,6 +115,8 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(settings["holiday_promo_banner"], "1")
         self.assertNotIn("discord_webhook_url", settings)
         self.assertNotIn("admin_password_hash", settings)
+        self.assertNotIn("ai_push_token", settings)
+        self.assertNotIn("ai_push_enabled", settings)
         site = self.client.get("/api/site-settings").get_json()["settings"]
         self.assertEqual(site["website_theme"], "default")
         self.assertEqual(site["holiday_promo_banner"], "1")
@@ -795,6 +797,8 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("Zillow", prompt)
         self.assertIn("official rent price", prompt.lower())
         self.assertIn("typically zillow", prompt.lower())
+        self.assertIn("2445-E-Copper-Ave-Fresno-CA-93730.txt", prompt)
+        self.assertIn("named from the property address", prompt.lower())
         self.assertNotIn("lowest verified monthly rent", prompt.lower())
         self.assertNotIn("lowest source rent is official", prompt.lower())
         self.assertNotIn("JSON array", prompt)
@@ -3024,6 +3028,10 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("never mix photo links from different websites", prompt)
         self.assertIn("if the lease term is not listed on the source", prompt)
         self.assertIn("1 year", prompt)
+        self.assertIn("2445-e-copper-ave-fresno-ca-93730.txt", prompt)
+        self.assertIn("named from the property address", prompt)
+        self.assertIn("primary (first) property address", prompt)
+        self.assertNotIn("save the exact output below as `california_rental_report.txt`", prompt)
 
     def test_auto_price_review_floor_settings_and_fallback(self):
         token = self.login()
@@ -3665,6 +3673,263 @@ class PacificCrestTests(unittest.TestCase):
         admin_html = (root / "admin.html").read_text(encoding="utf-8")
         self.assertIn('content="noindex, nofollow"', admin_index)
         self.assertIn('content="noindex, nofollow"', admin_html)
+
+    def _push_config(self, token):
+        res = self.client.get("/api/admin/push-config", headers=self.auth(token))
+        self.assertEqual(res.status_code, 200, res.get_json())
+        return res.get_json()
+
+    def test_push_token_generation_rotation_and_toggle(self):
+        token = self.login()
+        first = self._push_config(token)
+        self.assertTrue(first["enabled"])
+        self.assertTrue(first["token"])
+        self.assertGreaterEqual(len(first["token"]), 24)
+        self.assertTrue(first["endpoint_url"].endswith("/api/ingest/" + first["token"]))
+        self.assertTrue(first["admin_push_base_url"].endswith("/admin/"))
+        self.assertNotIn(".html", first["admin_push_base_url"])
+        again = self._push_config(token)
+        self.assertEqual(again["token"], first["token"])
+
+        rotated = self.client.post(
+            "/api/admin/push-config",
+            headers=self.auth(token),
+            json={"rotate": True},
+        )
+        self.assertEqual(rotated.status_code, 200, rotated.get_json())
+        new_token = rotated.get_json()["token"]
+        self.assertNotEqual(new_token, first["token"])
+        report = self._report([
+            self._report_property(1, "11 Push St, Sacramento, CA", "Sacramento", "95814"),
+        ])
+        old = self.client.post("/api/ingest/" + first["token"], data=report, content_type="text/plain")
+        self.assertEqual(old.status_code, 404)
+        fresh = self.client.post("/api/ingest/" + new_token, data=report, content_type="text/plain")
+        self.assertEqual(fresh.status_code, 201, fresh.get_json())
+
+        disabled = self.client.post(
+            "/api/admin/push-config",
+            headers=self.auth(token),
+            json={"enabled": False},
+        )
+        self.assertEqual(disabled.status_code, 200)
+        self.assertFalse(disabled.get_json()["enabled"])
+        blocked = self.client.post("/api/ingest/" + new_token, data=report, content_type="text/plain")
+        self.assertEqual(blocked.status_code, 403)
+        enabled = self.client.post(
+            "/api/admin/push-config",
+            headers=self.auth(token),
+            json={"enabled": True},
+        )
+        self.assertTrue(enabled.get_json()["enabled"])
+
+    def test_ingest_plain_and_json_creates_pending_only(self):
+        admin = self.login()
+        push = self._push_config(admin)
+        report = self._report([
+            self._report_property(1, "12 Ingest Ave, Oakland, CA", "Oakland", "94611", rent="$2,900"),
+        ])
+        plain = self.client.post(
+            "/api/ingest/" + push["token"],
+            data=report,
+            content_type="text/plain",
+        )
+        self.assertEqual(plain.status_code, 201, plain.get_json())
+        body = plain.get_json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["status"], "pending")
+        self.assertEqual(body["houses_detected"], 1)
+        self.assertIn("awaiting admin approval", body["message"])
+
+        json_push = self.client.post(
+            "/api/ingest",
+            headers={"X-OpenPorch-Push-Token": push["token"], "Content-Type": "application/json"},
+            json={"report_text": report, "source_label": "Grok", "source_url": "https://example.com/report"},
+        )
+        self.assertEqual(json_push.status_code, 201, json_push.get_json())
+        bearer = self.client.post(
+            "/api/ingest",
+            headers={"Authorization": "Bearer " + push["token"], "Content-Type": "application/json"},
+            json={"text": report, "source_label": "ChatGPT"},
+        )
+        self.assertEqual(bearer.status_code, 201, bearer.get_json())
+        houses_alias = self.client.post(
+            "/api/ingest/" + push["token"],
+            json={"houses": [{"title": "JSON Push", "address": "88 JSON St", "city": "Napa", "rent_price": 2400}]},
+        )
+        self.assertEqual(houses_alias.status_code, 201, houses_alias.get_json())
+
+        bad = self.client.post("/api/ingest/not-the-token", data=report, content_type="text/plain")
+        self.assertEqual(bad.status_code, 404)
+        empty = self.client.post("/api/ingest/" + push["token"], data="", content_type="text/plain")
+        self.assertEqual(empty.status_code, 400)
+        self.assertIn("California rental", empty.get_json().get("hint") or empty.get_json().get("error"))
+        garbage = self.client.post(
+            "/api/ingest/" + push["token"],
+            data="this is not a report",
+            content_type="text/plain",
+        )
+        self.assertEqual(garbage.status_code, 400)
+
+        pending_houses = self.client.get("/api/admin/houses?status=pending", headers=self.auth(admin)).get_json()["houses"]
+        self.assertEqual(pending_houses, [])
+        listed = self.client.get("/api/admin/push-requests?status=pending", headers=self.auth(admin)).get_json()
+        self.assertEqual(listed["pending_count"], 4)
+        self.assertEqual(listed["requests"][0]["status"], "pending")
+
+    def test_accept_push_request_imports_review_list_pipeline(self):
+        admin = self.login()
+        self._enable_auto_price_review(admin)
+        push = self._push_config(admin)
+        report = self._report([
+            self._report_property(
+                1,
+                "40 Review Push, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$3,600",
+                extras={"LEASE_DURATION_OPTIONS": "N/A", "OTHER_SITE_RENT_PRICES": "Zillow: $3,600/mo"},
+            ),
+        ])
+        queued = self.client.post("/api/ingest/" + push["token"], data=report, content_type="text/plain")
+        request_id = queued.get_json()["request_id"]
+        with patch("price_review.random.choice", return_value=100):
+            accepted = self.client.post(
+                f"/api/admin/push-requests/{request_id}/accept",
+                headers=self.auth(admin),
+                json={},
+            )
+        self.assertEqual(accepted.status_code, 200, accepted.get_json())
+        payload = accepted.get_json()
+        self.assertEqual(payload["status"], "accepted")
+        house = payload["created"][0]["house"]
+        self.assertEqual(house["status"], "pending")
+        self.assertEqual(house["price_review_base_rent"], 3600)
+        self.assertEqual(house["rent_price"], 3500)
+        self.assertEqual(house["deposit"], 3500)
+        self.assertEqual(house["lease_term"], "1 year")
+        listed = self.client.get("/api/admin/push-requests?status=accepted", headers=self.auth(admin)).get_json()
+        self.assertEqual(listed["requests"][0]["id"], request_id)
+        self.assertEqual(listed["requests"][0]["imported_house_ids"], [house["id"]])
+
+        floor_report = self._report([
+            self._report_property(1, "41 Floor Push, Fresno, CA", "Fresno", "93721", rent="$1,200"),
+        ])
+        floor_queued = self.client.post("/api/ingest/" + push["token"], data=floor_report, content_type="text/plain")
+        with patch("price_review.random.choice", side_effect=[50, 1850]):
+            floor_accepted = self.client.post(
+                f"/api/admin/push-requests/{floor_queued.get_json()['request_id']}/accept",
+                headers=self.auth(admin),
+                json={"skip_duplicates": True},
+            )
+        self.assertEqual(floor_accepted.status_code, 200, floor_accepted.get_json())
+        floor_house = floor_accepted.get_json()["created"][0]["house"]
+        self.assertEqual(floor_house["rent_price"], 1850)
+        self.assertEqual(floor_house["deposit"], 1850)
+
+        dup_queued = self.client.post("/api/ingest/" + push["token"], data=report, content_type="text/plain")
+        pending = self.client.get("/api/admin/push-requests?status=pending", headers=self.auth(admin)).get_json()
+        preview = pending["requests"][0]["houses"][0]
+        self.assertTrue(preview["is_duplicate"])
+        skipped = self.client.post(
+            f"/api/admin/push-requests/{dup_queued.get_json()['request_id']}/accept",
+            headers=self.auth(admin),
+            json={"skip_duplicates": True},
+        )
+        self.assertEqual(skipped.status_code, 200, skipped.get_json())
+        self.assertEqual(skipped.get_json()["count"], 0)
+        self.assertTrue(skipped.get_json()["skipped_duplicates"])
+
+    def test_reject_push_request_creates_no_houses(self):
+        admin = self.login()
+        push = self._push_config(admin)
+        report = self._report([
+            self._report_property(1, "50 Reject Rd, San Jose, CA", "San Jose", "95112"),
+        ])
+        queued = self.client.post("/api/ingest/" + push["token"], data=report, content_type="text/plain")
+        request_id = queued.get_json()["request_id"]
+        rejected = self.client.post(
+            f"/api/admin/push-requests/{request_id}/reject",
+            headers=self.auth(admin),
+            json={"note": "Not a match"},
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.get_json())
+        self.assertEqual(rejected.get_json()["status"], "rejected")
+        self.assertEqual(rejected.get_json()["request"]["note"], "Not a match")
+        houses = self.client.get("/api/admin/houses?status=pending", headers=self.auth(admin)).get_json()["houses"]
+        self.assertEqual(houses, [])
+        deleted = self.client.delete(f"/api/admin/push-requests/{request_id}", headers=self.auth(admin))
+        self.assertEqual(deleted.status_code, 200)
+
+    def test_fetch_url_ssrf_and_pastebin_normalization(self):
+        admin = self.login()
+        blocked = self.client.post(
+            "/api/admin/push-requests/fetch-url",
+            headers=self.auth(admin),
+            json={"url": "http://127.0.0.1/secret"},
+        )
+        self.assertEqual(blocked.status_code, 400)
+        private = self.client.post(
+            "/api/admin/push-requests/fetch-url",
+            headers=self.auth(admin),
+            json={"url": "http://192.168.1.20/report.txt"},
+        )
+        self.assertEqual(private.status_code, 400)
+        metadata = self.client.post(
+            "/api/admin/push-requests/fetch-url",
+            headers=self.auth(admin),
+            json={"url": "http://169.254.169.254/latest/meta-data"},
+        )
+        self.assertEqual(metadata.status_code, 400)
+
+        report = self._report([
+            self._report_property(1, "60 Pastebin Way, Berkeley, CA", "Berkeley", "94704"),
+        ])
+        seen = {}
+
+        def fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            seen["url"] = url
+            seen["timeout"] = timeout
+            return FakeResponse(report, content_type="text/plain")
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            return [(None, None, None, None, ("1.1.1.1", 0))]
+
+        with patch("app.urlopen", side_effect=fake_urlopen), patch("push_ingest.socket.getaddrinfo", side_effect=fake_getaddrinfo):
+            fetched = self.client.post(
+                "/api/admin/push-requests/fetch-url",
+                headers=self.auth(admin),
+                json={"url": "https://pastebin.com/AbCdEf12"},
+            )
+        self.assertEqual(fetched.status_code, 201, fetched.get_json())
+        self.assertEqual(seen["url"], "https://pastebin.com/raw/AbCdEf12")
+        self.assertEqual(fetched.get_json()["status"], "pending")
+        self.assertEqual(fetched.get_json()["houses_detected"], 1)
+        houses = self.client.get("/api/admin/houses?status=pending", headers=self.auth(admin)).get_json()["houses"]
+        self.assertEqual(houses, [])
+
+    def test_from_link_push_request_stays_pending(self):
+        admin = self.login()
+        report = self._report([
+            self._report_property(1, "70 Link Ln, Napa, CA", "Napa", "94559"),
+        ])
+        encoded = json.dumps({"report_text": report, "source_label": "Claude"})
+        import base64
+        payload = base64.urlsafe_b64encode(encoded.encode("utf-8")).decode("ascii").rstrip("=")
+        created = self.client.post(
+            "/api/admin/push-requests/from-link",
+            headers=self.auth(admin),
+            json={"push": payload},
+        )
+        self.assertEqual(created.status_code, 201, created.get_json())
+        self.assertEqual(created.get_json()["status"], "pending")
+        self.assertEqual(created.get_json()["request"]["source_type"], "prompt_link")
+        self.assertEqual(created.get_json()["request"]["source_label"], "Claude")
+        houses = self.client.get("/api/admin/houses?status=pending", headers=self.auth(admin)).get_json()["houses"]
+        self.assertEqual(houses, [])
+        pending = self.client.get("/api/admin/push-requests?status=pending", headers=self.auth(admin)).get_json()
+        self.assertEqual(pending["pending_count"], 1)
 
 
 if __name__ == "__main__":
