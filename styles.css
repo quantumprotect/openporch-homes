@@ -843,3 +843,217 @@ input, select, textarea { caret-color: var(--terracotta); }
   .card { scroll-margin-bottom: 72px; }
   .renter-chip { width: 100%; justify-content: space-between; }
 }
+
+.holiday-offer-wrap { padding: 28px 0 8px; }
+.holiday-offer {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 1.4fr auto;
+  gap: 22px;
+  align-items: center;
+  padding: 26px 28px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background:
+    linear-gradient(135deg, rgba(255, 249, 242, 0.78), rgba(246, 230, 196, 0.62) 48%, rgba(215, 235, 232, 0.55));
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(16px);
+  animation: holidayEnter 0.7s var(--ease) both;
+}
+.holiday-offer-compact {
+  grid-template-columns: 1fr;
+  padding: 18px;
+  border-radius: 16px;
+}
+.holiday-offer-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, 0.38) 46%, transparent 62%);
+  transform: translateX(-120%);
+  animation: holidaySheen 7.5s var(--ease) infinite;
+}
+.holiday-offer-copy { position: relative; z-index: 1; display: grid; gap: 10px; }
+.holiday-offer h2 {
+  margin: 0;
+  font-size: clamp(1.45rem, 2.4vw, 1.9rem);
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+.holiday-offer p { margin: 0; color: var(--muted); max-width: 62ch; }
+.holiday-tiers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.holiday-tier {
+  background: rgba(255, 249, 242, 0.78);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 4px;
+}
+.holiday-tier strong { font-size: 1.05rem; letter-spacing: -0.02em; }
+.holiday-tier span { color: var(--muted); font-size: 0.92rem; }
+.holiday-offer-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.holiday-offer-compact .holiday-offer-actions { justify-content: flex-start; }
+
+.winter-ambience {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 35;
+  overflow: hidden;
+}
+.snowflake {
+  position: absolute;
+  top: -8%;
+  left: var(--x);
+  width: var(--s);
+  height: var(--s);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.35);
+  animation: snowfall var(--d) linear infinite;
+  animation-delay: var(--delay);
+}
+
+@keyframes holidayEnter {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes holidaySheen {
+  0%, 58% { transform: translateX(-120%); }
+  78%, 100% { transform: translateX(120%); }
+}
+@keyframes snowfall {
+  to { transform: translate3d(var(--drift), 112vh, 0); }
+}
+
+html[data-theme="christmas"] {
+  --bg: #F3EEE4;
+  --bg-deep: #E6DDD0;
+  --surface: #FBF7F0;
+  --surface-2: #F1E8DB;
+  --border: #D4C8B6;
+  --ink: #1B2A24;
+  --muted: #3E5349;
+  --faint: #587066;
+  --terracotta: #1F4D3A;
+  --terracotta-hover: #16382A;
+  --coral: #8C3040;
+  --amber: #B8923F;
+  --amber-soft: #F3E6C4;
+  --teal: #1F4D3A;
+  --teal-soft: #DCE8E1;
+  --sage: #2C5A42;
+  --sage-soft: #E2EDE6;
+  --blue: #1F4D3A;
+  --blue-hover: #16382A;
+  --blue-soft: rgba(31, 77, 58, 0.12);
+  --emerald: #1F4D3A;
+  --emerald-soft: #DCE8E1;
+  --shadow: 0 8px 24px -16px rgba(27, 42, 36, 0.28);
+  --shadow-pop: 0 18px 40px -20px rgba(27, 42, 36, 0.36);
+}
+html[data-theme="christmas"] body {
+  background:
+    radial-gradient(1100px 460px at 8% -8%, rgba(184, 146, 63, 0.16), transparent 58%),
+    radial-gradient(900px 420px at 100% 0%, rgba(31, 77, 58, 0.14), transparent 55%),
+    var(--bg);
+}
+html[data-theme="christmas"] a { color: var(--terracotta); }
+html[data-theme="christmas"] a.btn-primary,
+html[data-theme="christmas"] .btn-primary,
+html[data-theme="christmas"] .btn-tour,
+html[data-theme="christmas"] .chat-launch {
+  color: #fff;
+}
+html[data-theme="christmas"] ::selection { background: #e4d3a4; color: var(--ink); }
+html[data-theme="christmas"] :focus-visible { outline-color: #1F4D3A; }
+html[data-theme="christmas"] input,
+html[data-theme="christmas"] select,
+html[data-theme="christmas"] textarea { caret-color: #1F4D3A; }
+html[data-theme="christmas"] .site-header {
+  background: rgba(251, 247, 240, 0.9);
+  border-bottom-color: rgba(212, 200, 182, 0.95);
+}
+html[data-theme="christmas"] .hero-media::after {
+  background:
+    linear-gradient(180deg, rgba(18, 38, 30, 0.22) 0%, rgba(18, 38, 30, 0.58) 58%, rgba(18, 38, 30, 0.8) 100%);
+}
+html[data-theme="christmas"] .hero p { color: #f3ead8; }
+html[data-theme="christmas"] .search-panel {
+  background: rgba(251, 247, 240, 0.95);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+html[data-theme="christmas"] .btn-primary {
+  background: #1F4D3A;
+  box-shadow: 0 8px 18px -12px rgba(31, 77, 58, 0.8);
+}
+html[data-theme="christmas"] .btn-primary:hover { background: #16382A; }
+html[data-theme="christmas"] .btn-secondary:hover { border-color: #c4b49a; background: #fffdf8; }
+html[data-theme="christmas"] .nav a:hover,
+html[data-theme="christmas"] .nav button.linkish:hover { background: var(--amber-soft); }
+html[data-theme="christmas"] .pill-available { color: #1F4D3A; background: #DCE8E1; border-color: #b7cfc4; }
+html[data-theme="christmas"] .pill-new { color: #8C3040; background: #f6e4e6; border-color: #e4c2c7; }
+html[data-theme="christmas"] .pill-featured { color: #7a5d1d; background: #F3E6C4; border-color: #e0cc96; }
+html[data-theme="christmas"] .heart { background: rgba(251, 247, 240, 0.95); }
+html[data-theme="christmas"] .heart[aria-pressed="true"] { color: #8C3040; border-color: #e4c2c7; }
+html[data-theme="christmas"] .tour-banner { background: #e7f0eb; border-color: #b7cfc4; }
+html[data-theme="christmas"] .chat-launch { background: #1F4D3A; }
+html[data-theme="christmas"] .chat-launch:hover { background: #16382A; }
+html[data-theme="christmas"] .bubble.applicant { background: #1F4D3A; }
+html[data-theme="christmas"] .holiday-offer {
+  background:
+    linear-gradient(135deg, rgba(251, 247, 240, 0.86), rgba(243, 230, 196, 0.7) 46%, rgba(220, 232, 225, 0.72));
+  border-color: rgba(196, 161, 90, 0.45);
+}
+html[data-theme="christmas"] .holiday-tier {
+  background: rgba(251, 247, 240, 0.88);
+  border-color: #d8cba8;
+}
+html[data-theme="christmas"] .nav.open { background: var(--surface); }
+html[data-theme="christmas"] .chip[aria-pressed="true"] {
+  border-color: #1F4D3A;
+  background: rgba(31, 77, 58, 0.1);
+  color: #1F4D3A;
+}
+html[data-theme="christmas"] .hero-areas .chip {
+  background: rgba(251, 247, 240, 0.16);
+  border-color: rgba(251, 247, 240, 0.38);
+  color: #fff;
+}
+html[data-theme="christmas"] .hero-areas .chip[aria-pressed="true"] {
+  background: #fff;
+  color: #1F4D3A;
+  border-color: #fff;
+}
+
+@media (max-width: 860px) {
+  .holiday-offer { grid-template-columns: 1fr; }
+  .holiday-offer-actions { justify-content: flex-start; }
+}
+@media (max-width: 720px) {
+  .holiday-tiers { grid-template-columns: 1fr; }
+  .holiday-offer { padding: 20px 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holiday-offer,
+  .holiday-offer-sheen,
+  .snowflake {
+    animation: none !important;
+  }
+  .holiday-offer-sheen { display: none; }
+  .winter-ambience { display: none; }
+}

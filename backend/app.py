@@ -89,6 +89,8 @@ SETTING_KEYS = (
     "hero_subcopy",
     "about_copy",
     "homepage_showcase_mode",
+    "website_theme",
+    "holiday_promo_banner",
 )
 NOTIFY_KEYS = (
     "notify_visit",
@@ -102,6 +104,8 @@ ADMIN_SETTING_KEYS = SETTING_KEYS + NOTIFY_KEYS + (
     "signup_verification_mode",
 )
 PUBLIC_SETTING_KEYS = SETTING_KEYS + ("signup_verification_mode", "homepage_showcase_mode")
+WEBSITE_THEMES = ("default", "christmas")
+SITE_SETTING_KEYS = ("website_theme", "holiday_promo_banner")
 DEFAULT_PHONE = "(442) 439-3098"
 DEFAULT_OFFICE_ADDRESS = "Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)"
 PLACEHOLDER_PHONES = {"", "Available on request"}
@@ -126,6 +130,8 @@ DEFAULT_SETTINGS = {
     "notify_signup": "1",
     "signup_verification_mode": "robot",
     "homepage_showcase_mode": "standard",
+    "website_theme": "default",
+    "holiday_promo_banner": "1",
     "admin_password_hash": "",
 }
 GEO_TIMEOUT = 2.5
@@ -246,6 +252,21 @@ def describe_client(user_agent):
 
 def setting_enabled(value):
     return str(value or "").strip().lower() not in {"0", "false", "off", "no", ""}
+
+
+def normalize_website_theme(value):
+    theme = as_text(value).lower()
+    if theme not in WEBSITE_THEMES:
+        raise ValueError("website_theme must be default or christmas.")
+    return theme
+
+
+def normalize_flag(value):
+    if value in {True, 1, "1", "true", "on", "yes"}:
+        return "1"
+    if value in {False, 0, "0", "false", "off", "no", ""}:
+        return "0"
+    return "1" if setting_enabled(value) else "0"
 
 
 def send_email(to_email, subject, body):
@@ -743,6 +764,10 @@ def create_app(test_config=None):
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS site_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS gemini_usage (
                 day TEXT PRIMARY KEY,
                 calls INTEGER NOT NULL DEFAULT 0
@@ -793,6 +818,21 @@ def create_app(test_config=None):
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
+                (key, value),
+            )
+        for key in SITE_SETTING_KEYS:
+            stored = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+            value = stored[0] if stored and stored[0] not in (None, "") else DEFAULT_SETTINGS[key]
+            if key == "website_theme" and value not in WEBSITE_THEMES:
+                value = DEFAULT_SETTINGS[key]
+            if key == "holiday_promo_banner":
+                value = normalize_flag(value)
+            conn.execute(
+                "INSERT OR IGNORE INTO site_settings(key, value) VALUES (?, ?)",
+                (key, value),
+            )
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
         phone_row = conn.execute("SELECT value FROM settings WHERE key = 'phone'").fetchone()
@@ -955,6 +995,11 @@ def create_app(test_config=None):
         rows = db().execute("SELECT key, value FROM settings").fetchall()
         data = dict(DEFAULT_SETTINGS)
         data.update({row["key"]: row["value"] for row in rows})
+        site_rows = db().execute("SELECT key, value FROM site_settings").fetchall()
+        data.update({row["key"]: row["value"] for row in site_rows})
+        theme = as_text(data.get("website_theme")).lower()
+        data["website_theme"] = theme if theme in WEBSITE_THEMES else "default"
+        data["holiday_promo_banner"] = normalize_flag(data.get("holiday_promo_banner", "1"))
         return data
 
     def public_settings_payload():
@@ -970,10 +1015,16 @@ def create_app(test_config=None):
         return data
 
     def set_setting(key, value):
+        stored = as_text(value)
         db().execute(
             "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, as_text(value)),
+            (key, stored),
         )
+        if key in SITE_SETTING_KEYS:
+            db().execute(
+                "INSERT INTO site_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, stored),
+            )
 
     def discord_webhook_url():
         stored = as_text(get_settings().get("discord_webhook_url"))
@@ -1718,6 +1769,16 @@ def create_app(test_config=None):
     @app.get("/api/settings")
     def public_settings():
         return jsonify({"ok": True, "settings": public_settings_payload()})
+
+    @app.get("/api/site-settings")
+    def public_site_settings():
+        settings = get_settings()
+        return jsonify(
+            {
+                "ok": True,
+                "settings": {key: settings.get(key, DEFAULT_SETTINGS.get(key, "")) for key in SITE_SETTING_KEYS},
+            }
+        )
 
     @app.get("/api/areas")
     def list_areas():
@@ -2716,6 +2777,16 @@ def create_app(test_config=None):
                 return json_error("homepage_showcase_mode must be standard or rotate_top_viewed.")
             incoming = dict(incoming)
             incoming["homepage_showcase_mode"] = showcase
+        if "website_theme" in incoming:
+            try:
+                theme = normalize_website_theme(incoming.get("website_theme"))
+            except ValueError as exc:
+                return json_error(str(exc))
+            incoming = dict(incoming)
+            incoming["website_theme"] = theme
+        if "holiday_promo_banner" in incoming:
+            incoming = dict(incoming)
+            incoming["holiday_promo_banner"] = normalize_flag(incoming.get("holiday_promo_banner"))
         for key in ADMIN_SETTING_KEYS:
             if key not in incoming:
                 continue
@@ -2725,6 +2796,33 @@ def create_app(test_config=None):
             set_setting(key, value)
         db().commit()
         return jsonify({"ok": True, "settings": admin_settings_payload()})
+
+    @app.put("/api/admin/site-settings")
+    @app.post("/api/admin/site-settings")
+    @require_admin
+    def admin_put_site_settings():
+        payload = request.get_json(silent=True) or {}
+        incoming = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+        updates = {}
+        if "website_theme" in incoming:
+            try:
+                updates["website_theme"] = normalize_website_theme(incoming.get("website_theme"))
+            except ValueError as exc:
+                return json_error(str(exc))
+        if "holiday_promo_banner" in incoming:
+            updates["holiday_promo_banner"] = normalize_flag(incoming.get("holiday_promo_banner"))
+        if not updates:
+            return json_error("Provide website_theme or holiday_promo_banner.")
+        for key, value in updates.items():
+            set_setting(key, value)
+        db().commit()
+        settings = get_settings()
+        return jsonify(
+            {
+                "ok": True,
+                "settings": {key: settings.get(key, DEFAULT_SETTINGS.get(key, "")) for key in SITE_SETTING_KEYS},
+            }
+        )
 
     @app.post("/api/admin/change-password")
     @require_admin

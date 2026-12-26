@@ -10,8 +10,16 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    try {
+      if (localStorage.getItem("openporch_website_theme") === "christmas") {
+        document.documentElement.setAttribute("data-theme", "christmas");
+      }
+    } catch (_err) {}
+  </script>
 </head>
 <body>
+  <div class="winter-ambience" id="winter-ambience" hidden aria-hidden="true"></div>
   <a class="skip-link" href="#listings">Skip to listings</a>
   <header class="site-header">
     <div class="wrap header-inner">
@@ -101,6 +109,30 @@
         </form>
         <div class="hero-areas" id="hero-area-chips" aria-label="California area filters"></div>
       </div>
+    </section>
+
+    <section class="wrap holiday-offer-wrap" data-holiday-offer>
+      <article class="holiday-offer">
+        <div class="holiday-offer-sheen" aria-hidden="true"></div>
+        <div class="holiday-offer-copy">
+          <h2>Holiday Special Rental Offer</h2>
+          <p>Make your first rental payments with Openporch Homes and receive rent-free months on a qualifying lease.</p>
+          <div class="holiday-tiers">
+            <div class="holiday-tier">
+              <strong>1 month rent free</strong>
+              <span>when you make rental payment for your first 5 months</span>
+            </div>
+            <div class="holiday-tier">
+              <strong>2 months rent free</strong>
+              <span>when you make rental payment for your first 10 months</span>
+            </div>
+          </div>
+        </div>
+        <div class="holiday-offer-actions">
+          <a class="btn btn-primary" href="#listings">Browse homes</a>
+          <button class="btn btn-secondary" type="button" data-holiday-apply>Apply</button>
+        </div>
+      </article>
     </section>
 
     <section class="section wrap reveal" id="featured">
@@ -404,7 +436,30 @@
         <strong id="saved-title">Saved Houses</strong>
         <button class="icon-btn" type="button" id="saved-close" aria-label="Close saved houses">✕</button>
       </div>
-      <div class="auth-body" id="saved-list"></div>
+      <div class="auth-body">
+        <article class="holiday-offer holiday-offer-compact" data-holiday-offer>
+          <div class="holiday-offer-sheen" aria-hidden="true"></div>
+          <div class="holiday-offer-copy">
+            <h2>Holiday Special Rental Offer</h2>
+            <p>While you review saved homes, this seasonal offer is available on a qualifying lease.</p>
+            <div class="holiday-tiers">
+              <div class="holiday-tier">
+                <strong>1 month rent free</strong>
+                <span>when you make rental payment for your first 5 months</span>
+              </div>
+              <div class="holiday-tier">
+                <strong>2 months rent free</strong>
+                <span>when you make rental payment for your first 10 months</span>
+              </div>
+            </div>
+          </div>
+          <div class="holiday-offer-actions">
+            <a class="btn btn-primary" href="#listings" data-holiday-browse>Browse homes</a>
+            <button class="btn btn-secondary" type="button" data-holiday-apply>Apply</button>
+          </div>
+        </article>
+        <div id="saved-list"></div>
+      </div>
     </div>
   </div>
 

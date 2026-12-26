@@ -96,8 +96,13 @@ class PacificCrestTests(unittest.TestCase):
             "Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment)",
         )
         self.assertEqual(settings["signup_verification_mode"], "robot")
+        self.assertEqual(settings["website_theme"], "default")
+        self.assertEqual(settings["holiday_promo_banner"], "1")
         self.assertNotIn("discord_webhook_url", settings)
         self.assertNotIn("admin_password_hash", settings)
+        site = self.client.get("/api/site-settings").get_json()["settings"]
+        self.assertEqual(site["website_theme"], "default")
+        self.assertEqual(site["holiday_promo_banner"], "1")
 
     def test_admin_login_and_protected_routes(self):
         bad = self.client.post("/api/admin/login", json={"password": "wrong"})
@@ -121,6 +126,58 @@ class PacificCrestTests(unittest.TestCase):
         public = self.client.get("/api/settings").get_json()["settings"]
         self.assertEqual(public["phone"], "415-555-0100")
         self.assertEqual(public["email"], "hello@openporchhomes.com")
+
+    def test_website_theme_and_holiday_promo_banner_settings(self):
+        public = self.client.get("/api/site-settings").get_json()["settings"]
+        self.assertEqual(public["website_theme"], "default")
+        self.assertEqual(public["holiday_promo_banner"], "1")
+
+        denied = self.client.put("/api/admin/site-settings", json={"website_theme": "christmas"})
+        self.assertEqual(denied.status_code, 401)
+
+        token = self.login()
+        invalid = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"website_theme": "halloween"},
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("website_theme", invalid.get_json()["error"])
+        still_default = self.client.get("/api/site-settings").get_json()["settings"]
+        self.assertEqual(still_default["website_theme"], "default")
+
+        christmas = self.client.put(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"website_theme": "christmas"},
+        )
+        self.assertEqual(christmas.status_code, 200)
+        self.assertEqual(christmas.get_json()["settings"]["website_theme"], "christmas")
+        self.assertEqual(self.client.get("/api/settings").get_json()["settings"]["website_theme"], "christmas")
+        self.assertEqual(self.client.get("/api/site-settings").get_json()["settings"]["website_theme"], "christmas")
+
+        banner_off = self.client.post(
+            "/api/admin/site-settings",
+            headers=self.auth(token),
+            json={"holiday_promo_banner": "0"},
+        )
+        self.assertEqual(banner_off.status_code, 200)
+        self.assertEqual(banner_off.get_json()["settings"]["holiday_promo_banner"], "0")
+        self.assertEqual(self.client.get("/api/settings").get_json()["settings"]["holiday_promo_banner"], "0")
+        self.assertEqual(self.client.get("/api/site-settings").get_json()["settings"]["website_theme"], "christmas")
+
+        restored = self.client.put(
+            "/api/admin/settings",
+            headers=self.auth(token),
+            json={"website_theme": "default", "holiday_promo_banner": True},
+        )
+        self.assertEqual(restored.status_code, 200)
+        public = self.client.get("/api/site-settings").get_json()["settings"]
+        self.assertEqual(public["website_theme"], "default")
+        self.assertEqual(public["holiday_promo_banner"], "1")
+        admin = self.client.get("/api/admin/settings", headers=self.auth(token)).get_json()["settings"]
+        self.assertEqual(admin["website_theme"], "default")
+        self.assertEqual(admin["holiday_promo_banner"], "1")
 
     def test_manual_house_pending_not_public_until_approved(self):
         token = self.login()
