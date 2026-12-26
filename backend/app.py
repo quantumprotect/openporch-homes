@@ -1854,6 +1854,44 @@ def create_app(test_config=None):
             return json_error("Listing not found.", 404)
         return jsonify({"ok": True, "house": public_house(row)})
 
+    def brand_icon_path(filename):
+        for directory in (BASE_DIR, BASE_DIR.parent):
+            path = directory / filename
+            if path.is_file():
+                return directory, path
+        return None, None
+
+    def send_brand_icon(filename, mimetype):
+        directory, path = brand_icon_path(filename)
+        if not path:
+            return json_error("Icon not found.", 404)
+        return send_from_directory(directory, filename, mimetype=mimetype)
+
+    @app.get("/logo.svg")
+    @app.get("/favicon.svg")
+    def brand_logo_svg():
+        return send_brand_icon("logo.svg", "image/svg+xml")
+
+    @app.get("/favicon-32.png")
+    def brand_favicon_png():
+        return send_brand_icon("favicon-32.png", "image/png")
+
+    @app.get("/favicon.ico")
+    def brand_favicon_ico():
+        directory, path = brand_icon_path("favicon.ico")
+        if path:
+            return send_from_directory(directory, "favicon.ico", mimetype="image/x-icon")
+        return send_brand_icon("favicon-32.png", "image/png")
+
+    @app.get("/apple-touch-icon.png")
+    @app.get("/apple-touch-icon-precomposed.png")
+    def brand_apple_touch_icon():
+        return send_brand_icon("apple-touch-icon.png", "image/png")
+
+    @app.get("/favicon-192.png")
+    def brand_favicon_192():
+        return send_brand_icon("favicon-192.png", "image/png")
+
     @app.get("/api/uploads/<filename>")
     def uploaded_file(filename):
         if not SAFE_FILENAME.match(filename):
@@ -3368,6 +3406,9 @@ def create_app(test_config=None):
   <meta name="twitter:title" content="{safe_title}">
   <meta name="twitter:description" content="{safe_description}">
   <link rel="canonical" href="{safe_share}">
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
     body {{ margin: 0; font-family: "Source Sans 3", system-ui, sans-serif; background: #F6EFE4; color: #2C211C; }}
     main {{ max-width: 720px; margin: 0 auto; padding: 24px; }}
