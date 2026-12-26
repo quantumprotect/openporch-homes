@@ -18,6 +18,12 @@
         document.documentElement.setAttribute("data-theme", "christmas");
       }
     } catch (_err) {}
+    (function () {
+      var path = window.location.pathname || "";
+      if (/\/index\.html$/i.test(path)) {
+        history.replaceState(null, "", path.replace(/index\.html$/i, "") + window.location.search + window.location.hash);
+      }
+    })();
   </script>
 </head>
 <body>
