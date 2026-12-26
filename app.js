@@ -8,6 +8,8 @@
   const USER_KEY = "openporch_user";
   const PENDING_SAVE_KEY = "openporch_pending_save";
   const VISIT_KEY = "openporch_visit_tracked";
+  const THEME_KEY = "openporch_website_theme";
+  const HOLIDAY_BANNER_KEY = "openporch_holiday_promo_banner";
   const FALLBACK_PHOTO = "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80";
   const AREAS = [
     { id: "los-angeles", name: "Los Angeles", cities: ["Los Angeles", "Pasadena", "Santa Monica", "Long Beach"] },
@@ -201,8 +203,50 @@
       }
     });
     if (settings.brand_name) document.title = settings.brand_name + " — California Rentals";
+    applySiteAppearance(settings);
     renderAllPhoneReveals();
     applySignupMode();
+  }
+
+  function settingOn(value, defaultOn) {
+    if (value === undefined || value === null || value === "") return Boolean(defaultOn);
+    return !["0", "false", "off", "no"].includes(String(value).trim().toLowerCase());
+  }
+
+  function applySiteAppearance(settings) {
+    const theme = (settings && settings.website_theme) === "christmas" ? "christmas" : "default";
+    if (theme === "christmas") document.documentElement.setAttribute("data-theme", "christmas");
+    else document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem(THEME_KEY, theme); } catch (_err) { /* ignore */ }
+    const ambience = $("winter-ambience");
+    if (ambience) {
+      ambience.hidden = theme !== "christmas";
+      if (theme === "christmas") ensureSnow(ambience);
+      else {
+        ambience.innerHTML = "";
+        delete ambience.dataset.ready;
+      }
+    }
+    const bannerOn = settingOn(settings && settings.holiday_promo_banner, true);
+    try { localStorage.setItem(HOLIDAY_BANNER_KEY, bannerOn ? "1" : "0"); } catch (_err) { /* ignore */ }
+    document.querySelectorAll("[data-holiday-offer]").forEach((node) => {
+      node.hidden = !bannerOn;
+    });
+  }
+
+  function ensureSnow(root) {
+    if (root.dataset.ready === "1") return;
+    const flakes = [];
+    for (let i = 0; i < 26; i += 1) {
+      const size = 3 + (i % 5);
+      const left = (i * 37) % 100;
+      const delay = ((i * 0.47) % 8).toFixed(2);
+      const duration = (11 + (i % 7) * 1.4).toFixed(2);
+      const drift = (i % 2 === 0 ? 18 : -14) + (i % 5);
+      flakes.push(`<span class="snowflake" style="--x:${left}%;--s:${size}px;--d:${duration}s;--delay:${delay}s;--drift:${drift}px"></span>`);
+    }
+    root.innerHTML = flakes.join("");
+    root.dataset.ready = "1";
   }
 
   function houseArea(house) {
@@ -1228,6 +1272,17 @@
     openOverlay($("apply-modal"));
   }
   $("apply-open").addEventListener("click", () => openApply());
+  document.addEventListener("click", (event) => {
+    const applyBtn = event.target.closest("[data-holiday-apply]");
+    if (applyBtn) {
+      if (!$("saved-modal").hidden) closeOverlay($("saved-modal"));
+      document.getElementById("apply").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+      openApply();
+      return;
+    }
+    const browse = event.target.closest("[data-holiday-browse]");
+    if (browse && !$("saved-modal").hidden) closeOverlay($("saved-modal"));
+  });
   $("apply-close").addEventListener("click", () => closeOverlay($("apply-modal")));
   $("apply-modal").addEventListener("click", (event) => { if (event.target.id === "apply-modal") closeOverlay($("apply-modal")); });
   document.querySelectorAll('a[href="#apply"]').forEach((link) => {
@@ -1354,5 +1409,13 @@
   renderAuthChrome();
   renderAllPhoneReveals();
   observeReveals();
+  try {
+    applySiteAppearance({
+      website_theme: localStorage.getItem(THEME_KEY) || "default",
+      holiday_promo_banner: localStorage.getItem(HOLIDAY_BANNER_KEY),
+    });
+  } catch (_err) {
+    applySiteAppearance({ website_theme: "default", holiday_promo_banner: "1" });
+  }
   load();
 })();

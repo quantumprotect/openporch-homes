@@ -267,6 +267,11 @@
     $("showcase-form").querySelectorAll('input[name="homepage_showcase_mode"]').forEach((input) => {
       input.checked = input.value === showcase;
     });
+    const theme = settings.website_theme === "christmas" ? "christmas" : "default";
+    $("theme-form").querySelectorAll('input[name="website_theme"]').forEach((input) => {
+      input.checked = input.value === theme;
+    });
+    $("holiday-offer-form").elements.holiday_promo_banner.checked = String(settings.holiday_promo_banner ?? "1") !== "0";
   }
 
   function selectedIds(group) {
@@ -520,6 +525,36 @@
     const mode = new FormData(event.target).get("homepage_showcase_mode");
     await api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ homepage_showcase_mode: mode }) });
     $("showcase-status").hidden = false;
+  });
+
+  $("theme-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("theme-status").hidden = true;
+    $("theme-error").hidden = true;
+    const theme = new FormData(event.target).get("website_theme") === "christmas" ? "christmas" : "default";
+    try {
+      await api("/api/admin/site-settings", { method: "PUT", body: JSON.stringify({ website_theme: theme }) });
+      $("theme-status").hidden = false;
+    } catch (err) {
+      $("theme-error").hidden = false;
+      $("theme-error").textContent = err.message;
+    }
+  });
+
+  $("holiday-offer-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("holiday-offer-status").hidden = true;
+    $("holiday-offer-error").hidden = true;
+    try {
+      await api("/api/admin/site-settings", {
+        method: "PUT",
+        body: JSON.stringify({ holiday_promo_banner: checkedValue(event.target, "holiday_promo_banner") }),
+      });
+      $("holiday-offer-status").hidden = false;
+    } catch (err) {
+      $("holiday-offer-error").hidden = false;
+      $("holiday-offer-error").textContent = err.message;
+    }
   });
 
   $("manual-form").addEventListener("submit", async (event) => {

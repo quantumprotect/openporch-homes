@@ -163,6 +163,33 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .toggle-list label, .choice { display: flex; gap: 8px; align-items: flex-start; }
 .choice { margin-bottom: 8px; }
 .panel h3 { margin: 0 0 8px; }
+.theme-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 16px; }
+.theme-choice {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 12px;
+  cursor: pointer;
+  background: #fff;
+}
+.theme-choice:has(input:checked) { border-color: var(--blue); background: var(--blue-soft); }
+.theme-choice input { margin: 0; }
+.theme-choice strong { display: block; }
+.theme-choice small { color: var(--muted); }
+.theme-swatch {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.theme-swatch-default { background: linear-gradient(135deg, #F6EFE4 0 48%, #9E3F2C 48% 74%, #2F6F6A 74%); }
+.theme-swatch-christmas { background: linear-gradient(135deg, #F4EFE6 0 48%, #1F4D3A 48% 74%, #C4A15A 74%); }
+@media (max-width: 720px) {
+  .theme-choices { grid-template-columns: 1fr; }
+}
 .chip {
   min-height: 36px;
   border: 1px solid var(--border);

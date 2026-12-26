@@ -208,6 +208,42 @@
           <p class="ok" id="settings-status" hidden>Settings saved.</p>
         </form>
 
+        <form class="card" id="theme-form">
+          <h3>Website Theme</h3>
+          <p class="lead">Switch the public site between the default Openporch look and a calm Christmas theme. Visitors see the change immediately, and you can return to Default at any time.</p>
+          <div class="theme-choices">
+            <label class="theme-choice">
+              <input type="radio" name="website_theme" value="default" checked>
+              <span class="theme-swatch theme-swatch-default" aria-hidden="true"></span>
+              <span>
+                <strong>Default</strong>
+                <small>Warm cream, terracotta, and coastal teal.</small>
+              </span>
+            </label>
+            <label class="theme-choice">
+              <input type="radio" name="website_theme" value="christmas">
+              <span class="theme-swatch theme-swatch-christmas" aria-hidden="true"></span>
+              <span>
+                <strong>Christmas</strong>
+                <small>Evergreen, candlelight gold, and winter cream.</small>
+              </span>
+            </label>
+          </div>
+          <button class="btn btn-primary" type="submit">Save website theme</button>
+          <p class="ok" id="theme-status" hidden>Website theme saved.</p>
+          <p class="err" id="theme-error" hidden></p>
+        </form>
+
+        <form class="card" id="holiday-offer-form">
+          <h3>Holiday Special Rental Offer</h3>
+          <p class="lead">Show or hide the animated Holiday Special Rental Offer banner on the homepage and in signed-in Saved Houses. This toggle is independent of the website theme.</p>
+          <label class="choice"><input type="checkbox" name="holiday_promo_banner" checked> Show the Holiday Special Rental Offer banner</label>
+          <p class="muted">Offer: 1 month rent free when you make rental payment for your first 5 months, or 2 months rent free when you make rental payment for your first 10 months.</p>
+          <button class="btn btn-primary" type="submit">Save holiday offer</button>
+          <p class="ok" id="holiday-offer-status" hidden>Holiday offer setting saved.</p>
+          <p class="err" id="holiday-offer-error" hidden></p>
+        </form>
+
         <form class="card" id="showcase-form">
           <h3>Homepage showcase</h3>
           <p class="lead">Choose how featured homes are selected on the public homepage.</p>
