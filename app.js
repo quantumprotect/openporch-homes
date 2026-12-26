@@ -803,14 +803,42 @@
     return "";
   }
 
+  let lockedScrollY = 0;
+
+  function overlayNodes() {
+    return [...document.querySelectorAll(".modal, .lightbox, .drawer")];
+  }
+
+  function anyOverlayOpen() {
+    return overlayNodes().some((node) => !node.hidden);
+  }
+
+  function lockPageScroll() {
+    if (document.body.classList.contains("scroll-locked")) return;
+    lockedScrollY = window.scrollY || window.pageYOffset || 0;
+    document.body.classList.add("scroll-locked", "modal-open");
+    document.body.style.top = `-${lockedScrollY}px`;
+  }
+
+  function unlockPageScroll() {
+    if (anyOverlayOpen()) return;
+    document.body.classList.remove("scroll-locked", "modal-open");
+    document.body.style.top = "";
+    window.scrollTo(0, lockedScrollY);
+  }
+
   function openOverlay(node) {
     node.hidden = false;
+    lockPageScroll();
     requestAnimationFrame(() => node.classList.add("is-open"));
   }
 
   function closeOverlay(node) {
     node.classList.remove("is-open");
-    const finish = () => { node.hidden = true; };
+    const finish = () => {
+      node.hidden = true;
+      unlockPageScroll();
+    };
     if (reduceMotion) finish();
     else setTimeout(finish, 240);
   }
