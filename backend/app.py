@@ -34,6 +34,7 @@ from flask_cors import CORS
 from rental_report import (
     ReportParseError,
     house_info_prompt as build_house_info_prompt,
+    load_prompt_template,
     looks_like_rental_report,
     parse_json_houses,
     parse_rental_report,
@@ -2022,13 +2023,23 @@ def create_app(test_config=None):
     def admin_ai_prompt():
         raw = as_text(request.args.get("addresses") or request.args.get("address"))
         addresses = [line.strip() for line in raw.replace(",", "\n").splitlines() if line.strip()]
+        template = load_prompt_template().strip()
         if not addresses:
-            return json_error("Provide one or more addresses.")
+            return jsonify(
+                {
+                    "ok": True,
+                    "mode": "template",
+                    "addresses": [],
+                    "template": template,
+                    "prompt": template,
+                }
+            )
         return jsonify(
             {
                 "ok": True,
                 "mode": "multiple" if len(addresses) > 1 else "single",
                 "addresses": addresses,
+                "template": template,
                 "prompt": house_info_prompt(addresses),
             }
         )

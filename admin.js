@@ -1,7 +1,7 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null };
 
   const $ = (id) => document.getElementById(id);
   const HOUSE_FIELDS = ["title", "address", "city", "state", "zip_code", "neighborhood", "rent_price", "deposit", "beds", "baths", "sqft", "property_type", "year_built", "available_date", "pet_policy", "parking", "lease_term", "description", "amenities", "zillow_url", "virtual_tour_url", "ai_notes"];
@@ -287,6 +287,7 @@
       localStorage.setItem(TOKEN_KEY, state.token);
       showApp(true);
       await refreshStats();
+      await loadPromptTemplate().catch(() => {});
     } catch (err) {
       $("login-error").hidden = false;
       $("login-error").textContent = err.message;
@@ -325,35 +326,92 @@
     }
   });
 
-  $("prompt-mode-single").addEventListener("click", () => {
-    $("prompt-mode-single").setAttribute("aria-pressed", "true");
-    $("prompt-mode-multi").setAttribute("aria-pressed", "false");
-    $("prompt-addresses").placeholder = "123 Main St, Oakland, CA";
+  const ADDRESS_BLOCK_RE = /\[ADDRESSES_START\][\s\S]*?\[ADDRESSES_END\]/;
+
+  function promptAddressValues() {
+    return [...document.querySelectorAll(".prompt-address")].map((input) => input.value.trim()).filter(Boolean);
+  }
+
+  function fillPromptTemplate(addresses) {
+    const template = state.promptTemplate || $("prompt-output").value || "";
+    const lines = (addresses.length ? addresses : ["<Paste California Address 1 here>"]).map((address, index) => (index + 1) + ". " + address);
+    const block = "[ADDRESSES_START]\n" + lines.join("\n") + "\n[ADDRESSES_END]";
+    if (ADDRESS_BLOCK_RE.test(template)) return template.replace(ADDRESS_BLOCK_RE, block);
+    return (template.trim() + "\n\n" + block).trim();
+  }
+
+  function renderPromptLive() {
+    $("prompt-output").value = fillPromptTemplate(promptAddressValues());
+  }
+
+  function setAddressRows(addresses) {
+    const list = $("prompt-address-list");
+    const values = addresses.length ? addresses : [""];
+    list.innerHTML = values.map((address, index) => `<div class="prompt-address-row">
+      <label class="field"><span>Address ${index + 1}</span><input class="prompt-address" type="text" value="${escapeHtml(address)}" placeholder="123 Main St, Oakland, CA" autocomplete="street-address"></label>
+      ${values.length > 1 ? `<button class="btn btn-secondary" type="button" data-remove-address="${index}">Remove</button>` : ""}
+    </div>`).join("");
+    $("prompt-addresses").value = values.filter(Boolean).join("\n");
+    renderPromptLive();
+  }
+
+  async function loadPromptTemplate() {
+    const data = await api("/api/admin/ai-prompt");
+    state.promptTemplate = data.template || data.prompt || "";
+    renderPromptLive();
+  }
+
+  $("prompt-add-address").addEventListener("click", () => {
+    const addresses = [...document.querySelectorAll(".prompt-address")].map((input) => input.value);
+    addresses.push("");
+    setAddressRows(addresses);
+    const inputs = document.querySelectorAll(".prompt-address");
+    inputs[inputs.length - 1].focus();
   });
-  $("prompt-mode-multi").addEventListener("click", () => {
-    $("prompt-mode-single").setAttribute("aria-pressed", "false");
-    $("prompt-mode-multi").setAttribute("aria-pressed", "true");
-    $("prompt-addresses").placeholder = "123 Main St, Oakland, CA\n88 Willow St, San Jose, CA";
-  });
-  $("prompt-generate").addEventListener("click", async () => {
-    const addresses = $("prompt-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
-    $("import-status").textContent = "Generating prompt…";
-    try {
-      const data = await api("/api/admin/ai-prompt", { method: "POST", body: JSON.stringify({ addresses }) });
-      $("prompt-output").value = data.prompt || "";
-      $("import-status").textContent = data.mode === "multiple" ? "Multiple-house prompt ready." : "Single-house prompt ready.";
-    } catch (err) {
-      $("import-status").textContent = err.message;
+  $("prompt-address-list").addEventListener("input", (event) => {
+    const input = event.target.closest(".prompt-address");
+    if (!input) return;
+    if (input.value.includes("\n")) {
+      const pasted = input.value.split("\n").map((line) => line.trim()).filter(Boolean);
+      const others = [...document.querySelectorAll(".prompt-address")].filter((node) => node !== input).map((node) => node.value.trim()).filter(Boolean);
+      setAddressRows(others.concat(pasted));
+      return;
     }
+    $("prompt-addresses").value = promptAddressValues().join("\n");
+    renderPromptLive();
+  });
+  $("prompt-address-list").addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-remove-address]");
+    if (!remove) return;
+    const index = Number(remove.getAttribute("data-remove-address"));
+    const addresses = [...document.querySelectorAll(".prompt-address")].map((input) => input.value);
+    addresses.splice(index, 1);
+    setAddressRows(addresses);
+  });
+  $("prompt-addresses").addEventListener("input", () => {
+    const addresses = $("prompt-addresses").value.split("\n").map((line) => line.trim()).filter(Boolean);
+    setAddressRows(addresses.length ? addresses : [""]);
   });
   $("prompt-copy").addEventListener("click", async () => {
+    renderPromptLive();
+    const button = $("prompt-copy");
     try {
       await navigator.clipboard.writeText($("prompt-output").value);
-      $("import-status").textContent = "Prompt copied.";
+      button.textContent = "Copied";
+      $("prompt-copy-status").hidden = false;
     } catch (_err) {
+      $("prompt-output").focus();
       $("prompt-output").select();
-      $("import-status").textContent = "Select and copy the prompt.";
+      button.textContent = "Select and copy";
+      $("prompt-copy-status").hidden = false;
+      $("prompt-copy-status").textContent = "Clipboard access was blocked. The prompt is selected so you can copy it.";
     }
+    clearTimeout(state.copyTimer);
+    state.copyTimer = setTimeout(() => {
+      button.textContent = "Copy Prompt";
+      $("prompt-copy-status").hidden = true;
+      $("prompt-copy-status").textContent = "Copied. Paste this prompt into any AI, then import the .txt report below.";
+    }, 2200);
   });
   function setImportMode(mode) {
     const report = mode !== "json";
@@ -651,6 +709,7 @@
     try {
       await refreshStats();
       showApp(true);
+      await loadPromptTemplate().catch(() => {});
       state.chatTimer = setInterval(() => {
         refreshStats().catch(() => {});
         if (state.tab === "chat") loadThreads().catch(() => {});

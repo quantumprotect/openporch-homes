@@ -52,7 +52,7 @@
 
       <section class="panel" id="panel-add">
         <h2>Add houses</h2>
-        <p class="lead">Look up a California address with Gemini, generate a prompt for any AI, import a `.txt` rental report or JSON, or create a blank listing. New imports land in Pending Review unless you send them to the house list.</p>
+        <p class="lead">Look up a California address with Gemini, build a copyable AI prompt, import a `.txt` rental report or JSON, or create a blank listing. New imports land in Pending Review unless you send them to the house list.</p>
         <div class="grid-2">
           <form class="card" id="lookup-form">
             <h3>Single address lookup</h3>
@@ -67,34 +67,42 @@
             <p class="muted" id="batch-status"></p>
           </form>
         </div>
-        <div class="card" id="prompt-card">
-          <h3>AI house-info prompt</h3>
-          <p class="lead">Generate the California rental report prompt for any AI, then import the `.txt` report or JSON for one house or many.</p>
+        <div class="card prompt-builder" id="prompt-card">
+          <h3>Copyable Prompt Builder</h3>
+          <p class="lead">Paste a California address, or add more addresses. The complete California Rental Report prompt updates live with numbered addresses, ready to copy into any AI.</p>
+          <div id="prompt-address-list">
+            <div class="prompt-address-row">
+              <label class="field"><span>Address 1</span><input class="prompt-address" type="text" placeholder="123 Main St, Oakland, CA" autocomplete="street-address"></label>
+            </div>
+          </div>
           <div class="row">
-            <button class="chip" type="button" id="prompt-mode-single" aria-pressed="true">Single house</button>
-            <button class="chip" type="button" id="prompt-mode-multi" aria-pressed="false">Multiple houses</button>
+            <button class="btn btn-secondary" type="button" id="prompt-add-address">+ Add another address</button>
           </div>
-          <label class="field"><span>Address or addresses</span><textarea id="prompt-addresses" placeholder="123 Main St, Oakland, CA"></textarea></label>
-          <div class="row">
-            <button class="btn btn-primary" type="button" id="prompt-generate">Generate prompt</button>
-            <button class="btn btn-secondary" type="button" id="prompt-copy">Copy prompt</button>
+          <label class="field"><span>Or paste multiple addresses, one per line</span><textarea id="prompt-addresses" placeholder="123 Main St, Oakland, CA&#10;88 Willow St, San Jose, CA"></textarea></label>
+          <label class="field"><span>Complete prompt</span><textarea id="prompt-output" readonly></textarea></label>
+          <div class="row prompt-copy-row">
+            <button class="btn btn-primary" type="button" id="prompt-copy">Copy Prompt</button>
+            <p class="ok" id="prompt-copy-status" hidden>Copied. Paste this prompt into any AI, then import the .txt report below.</p>
           </div>
-          <label class="field"><span>Prompt</span><textarea id="prompt-output" readonly></textarea></label>
-          <div class="row import-tabs">
-            <button class="chip" type="button" id="import-mode-report" aria-pressed="true">.txt Report</button>
-            <button class="chip" type="button" id="import-mode-json" aria-pressed="false">JSON</button>
+          <div class="import-panel">
+            <h3>Import the AI report</h3>
+            <p class="lead">Paste the `.txt` report here, or upload `california_rental_report.txt`. JSON import is still available.</p>
+            <div class="row import-tabs">
+              <button class="chip" type="button" id="import-mode-report" aria-pressed="true">.txt Report</button>
+              <button class="chip" type="button" id="import-mode-json" aria-pressed="false">JSON</button>
+            </div>
+            <label class="field"><span id="import-paste-label">Paste AI .txt report</span><textarea id="import-json" placeholder="Paste the California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."></textarea></label>
+            <label class="field"><span>Or upload a .txt report</span><input id="import-file" type="file" accept=".txt,text/plain"></label>
+            <label class="field"><span>Import into</span>
+              <select id="import-destination">
+                <option value="pending">Pending Review</option>
+                <option value="delisted">House List (unlisted)</option>
+              </select>
+            </label>
+            <button class="btn btn-secondary" type="button" id="import-houses">Import houses</button>
+            <p class="muted" id="import-status"></p>
+            <ul class="import-notes" id="import-notes" hidden></ul>
           </div>
-          <label class="field"><span id="import-paste-label">Paste AI .txt report</span><textarea id="import-json" placeholder="Paste the California rental report, including ===BEGIN_CALIFORNIA_RENTAL_REPORT===. Markdown ```text fences are stripped automatically."></textarea></label>
-          <label class="field"><span>Or upload a .txt report</span><input id="import-file" type="file" accept=".txt,text/plain"></label>
-          <label class="field"><span>Import into</span>
-            <select id="import-destination">
-              <option value="pending">Pending Review</option>
-              <option value="delisted">House List (unlisted)</option>
-            </select>
-          </label>
-          <button class="btn btn-secondary" type="button" id="import-houses">Import houses</button>
-          <p class="muted" id="import-status"></p>
-          <ul class="import-notes" id="import-notes" hidden></ul>
         </div>
         <form class="card" id="manual-form">
           <h3>Manual add</h3>

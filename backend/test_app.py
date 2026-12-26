@@ -620,6 +620,11 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(single.status_code, 200)
         self.assertEqual(single.get_json()["mode"], "single")
         self.assertIn("100 Main St, Sacramento, CA", single.get_json()["prompt"])
+        template = self.client.get("/api/admin/ai-prompt", headers=self.auth(token))
+        self.assertEqual(template.status_code, 200)
+        self.assertEqual(template.get_json()["mode"], "template")
+        self.assertIn("[ADDRESSES_START]", template.get_json()["template"])
+        self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", template.get_json()["prompt"])
         multi = self.client.post(
             "/api/admin/ai-prompt",
             headers=self.auth(token),
