@@ -1115,7 +1115,7 @@
     const config = state.pushConfig || {};
     const endpoint = config.endpoint_url || "https://realty-api.axionswap.com/api/ingest/<token>";
     const headerEndpoint = endpoint.replace(/\/api\/ingest\/[^/]+$/, "/api/ingest");
-    const adminBase = (config.admin_push_base_url || "https://quantumprotect.github.io/openporch-homes/admin/").replace(/\/?$/, "/");
+    const adminBase = (config.admin_push_base_url || "https://openporch.homes/admin/").replace(/\/?$/, "/");
     const mode = (document.querySelector('input[name="prompt_push_mode"]:checked') || {}).value || "webhook";
     if (mode === "link") {
       return [
@@ -1663,7 +1663,7 @@
     if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
       return location.origin + "/";
     }
-    return "https://quantumprotect.github.io/openporch-homes/";
+    return "https://openporch.homes/";
   }
 
   function shareUrlFor(houseId) {

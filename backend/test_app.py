@@ -3009,9 +3009,9 @@ class PacificCrestTests(unittest.TestCase):
             headers=self.auth(token),
             json={"status": "public"},
         )
-        page = self.client.get("/share/" + house_id + "?site=https://quantumprotect.github.io/openporch-homes/index.html")
+        page = self.client.get("/share/" + house_id + "?site=https://openporch.homes/index.html")
         html = page.get_data(as_text=True)
-        self.assertIn("https://quantumprotect.github.io/openporch-homes/?house=" + house_id, html)
+        self.assertIn("https://openporch.homes/?house=" + house_id, html)
         self.assertNotIn("index.html", html)
         self.assertNotIn("admin.html", html)
 
@@ -3528,7 +3528,7 @@ class PacificCrestTests(unittest.TestCase):
         locs = [node.text for node in root.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
         if not locs:
             locs = [node.text for node in root.findall(".//loc")]
-        self.assertIn("https://quantumprotect.github.io/openporch-homes/", locs)
+        self.assertIn("https://openporch.homes/", locs)
         self.assertTrue(any(loc.endswith("/share/" + public_id) for loc in locs))
         self.assertFalse(any(pending_id in (loc or "") for loc in locs))
         self.assertFalse(any(delisted_id in (loc or "") for loc in locs))
@@ -3621,12 +3621,12 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("Allow: /", robots)
         self.assertIn("Disallow: /admin/", robots)
         self.assertIn("Disallow: /admin.html", robots)
-        self.assertIn("Sitemap: https://quantumprotect.github.io/openporch-homes/sitemap.xml", robots)
+        self.assertIn("Sitemap: https://openporch.homes/sitemap.xml", robots)
 
         sitemap = ET.parse(root / "sitemap.xml").getroot()
         self.assertTrue(sitemap.tag.endswith("urlset"))
         sitemap_text = (root / "sitemap.xml").read_text(encoding="utf-8")
-        self.assertIn("https://quantumprotect.github.io/openporch-homes/", sitemap_text)
+        self.assertIn("https://openporch.homes/", sitemap_text)
         self.assertIn("<changefreq>daily</changefreq>", sitemap_text)
         self.assertIn("<priority>1.0</priority>", sitemap_text)
         self.assertIn("<lastmod>", sitemap_text)
@@ -3655,7 +3655,7 @@ class PacificCrestTests(unittest.TestCase):
         index_html = (root / "index.html").read_text(encoding="utf-8")
         self.assertIn("Florida and California", index_html)
         self.assertIn("Search Florida or California city, ZIP, or address...", index_html)
-        self.assertIn('rel="canonical" href="https://quantumprotect.github.io/openporch-homes/"', index_html)
+        self.assertIn('rel="canonical" href="https://openporch.homes/"', index_html)
         self.assertIn('rel="manifest" href="./site.webmanifest"', index_html)
         blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', index_html, re.S)
         self.assertTrue(blocks)
