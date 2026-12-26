@@ -374,7 +374,7 @@ def map_report_fields(fields, fallback_address="", property_index=1):
     listing_urls = extract_urls(fields.get("PRIMARY_LISTING_URL"))
     if listing_urls:
         listing_url = listing_urls[0]
-    virtual_tour = tour_urls[0] if tour_urls else (video_urls[0] if video_urls else "")
+    virtual_tour = tour_urls[0] if tour_urls else ""
     year_built = parse_number(fields.get("YEAR_BUILT"))
     if year_built is not None:
         year_built = int(year_built)
@@ -400,6 +400,7 @@ def map_report_fields(fields, fallback_address="", property_index=1):
         "amenities": amenity_items(fields),
         "zillow_url": listing_url,
         "virtual_tour_url": virtual_tour,
+        "virtual_tour_enabled": 1 if virtual_tour else 0,
         "photo_urls": photo_urls,
         "ai_notes": format_ai_notes(fields, warnings),
         "report_fields": {key: clean_value(fields.get(key)) for key in REPORT_KEYS},
@@ -528,7 +529,7 @@ def parse_json_houses(text):
             elif start_obj >= 0 and end_obj > start_obj:
                 parsed = json.loads(raw[start_obj : end_obj + 1])
             else:
-                raise ValueError("Could not parse pasted JSON.")
+                raise ValueError("Could not parse a California rental .txt report or house JSON from the pasted text.")
     if isinstance(parsed, list):
         return parsed
     if isinstance(parsed, dict):

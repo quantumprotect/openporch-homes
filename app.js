@@ -178,7 +178,7 @@
       ${house.is_new ? '<span class="pill pill-new">New</span>' : ""}
       ${house.featured ? '<span class="pill pill-featured">Featured</span>' : ""}
       ${house.pet_friendly ? '<span class="pill pill-pet">Pet-friendly</span>' : ""}
-      ${house.has_virtual_tour ? '<span class="pill pill-tour">Tour available</span>' : ""}
+      ${house.has_virtual_tour ? '<span class="pill pill-tour">3D Tour Available</span>' : ""}
     </div>`;
   }
 
@@ -216,6 +216,7 @@
         <div class="addr">${escapeHtml(house.title || house.address)}</div>
         <div class="meta">${escapeHtml([house.neighborhood, house.city, house.zip_code].filter(Boolean).join(" · "))}</div>
         <div class="meta">${house.beds ?? "–"} bd · ${house.baths ?? "–"} ba · ${house.sqft ? house.sqft + " sqft" : "Sqft n/a"} · ${escapeHtml(house.property_type || "Home")}</div>
+        ${house.has_virtual_tour ? `<a class="btn btn-tour" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener" data-tour-link="${house.id}">Open 3D Tour</a>` : ""}
         <div class="card-actions phone-reveal" data-phone-house="${house.id}"></div>
       </div>
     </article>`;
@@ -478,14 +479,14 @@
         </div>
         <p>${escapeHtml(house.description || "Contact the office for more details about this home.")}</p>
         <div class="amenities">${(house.amenities || []).map((item) => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div>
+        ${house.has_virtual_tour ? `<div class="tour-banner"><strong>3D Tour Available</strong><span>Walk through this home online before you apply.</span><a class="btn btn-primary" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener">Open Virtual Tour</a></div>` : ""}
         ${embed}
-        ${house.has_virtual_tour && !house.virtual_tour_url ? `<p class="help">A tour is available for this home. Chat with an agent to schedule it.</p>` : ""}
         <div class="phone-panel">
           <strong>Reach Property Owner / Agent</strong>
           <div class="phone-reveal" data-phone-house="${house.id}" data-prominent="1"></div>
         </div>
         <div class="detail-actions">
-          ${house.virtual_tour_url ? `<a class="btn btn-secondary" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener">Virtual Tour</a>` : ""}
+          ${house.has_virtual_tour ? `<a class="btn btn-primary" href="${escapeHtml(house.virtual_tour_url)}" target="_blank" rel="noopener">Open Virtual Tour</a>` : ""}
           <a class="btn btn-secondary" href="${mapsLink(house)}" target="_blank" rel="noopener">Google Maps</a>
           <button class="btn btn-primary" type="button" id="detail-apply">Apply Now</button>
           <button class="btn btn-secondary" type="button" id="detail-chat">Chat with an Agent</button>
@@ -848,6 +849,11 @@
       return;
     }
     if (event.target.closest(".phone-revealed")) {
+      event.stopPropagation();
+      return;
+    }
+    const tourLink = event.target.closest("[data-tour-link]");
+    if (tourLink) {
       event.stopPropagation();
       return;
     }

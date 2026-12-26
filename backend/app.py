@@ -460,13 +460,44 @@ def as_url_list(value):
     if not value:
         return []
     if isinstance(value, str):
-        value = [value]
+        value = re.split(r"[\s,]+", value.strip())
     urls = []
     for item in value:
         url = str(item).strip()
         if url.startswith("http://") or url.startswith("https://"):
             urls.append(url)
     return urls
+
+
+def normalize_photos(photos, cover_id=""):
+    items = [dict(item) for item in (photos or []) if isinstance(item, dict)]
+    if cover_id:
+        items.sort(key=lambda item: 0 if item.get("id") == cover_id else 1)
+    for index, item in enumerate(items):
+        item["cover"] = index == 0
+    return items
+
+
+EMPTY_TOUR_VALUES = {"", "n/a", "na", "none", "null", "nil", "-", "—"}
+
+
+def clean_virtual_tour_url(value):
+    text = as_text(value)
+    if text.lower() in EMPTY_TOUR_VALUES:
+        return ""
+    if text.startswith("http://") or text.startswith("https://"):
+        return text
+    return ""
+
+
+def tour_flag_enabled(value, url):
+    if not url:
+        return 0
+    if value is None:
+        return 1
+    if isinstance(value, bool):
+        return 1 if value else 0
+    return 1 if str(value).strip().lower() in {"1", "true", "yes", "on"} else 0
 
 
 def pet_friendly(policy):
@@ -479,7 +510,7 @@ def pet_friendly(policy):
 
 
 def public_house(row, include_private=False):
-    photos = json.loads(row["photos"] or "[]")
+    photos = normalize_photos(json.loads(row["photos"] or "[]"))
     amenities = json.loads(row["amenities"] or "[]")
     data = {
         "id": row["id"],
@@ -503,14 +534,17 @@ def public_house(row, include_private=False):
         "description": row["description"],
         "amenities": amenities,
         "zillow_url": row["zillow_url"],
-        "virtual_tour_url": row["virtual_tour_url"],
+        "virtual_tour_url": clean_virtual_tour_url(row["virtual_tour_url"]),
         "photos": photos,
         "cover_url": next((p.get("url") for p in photos if p.get("cover")), photos[0]["url"] if photos else ""),
+        "no_images_found": not photos,
         "status": row["status"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "pet_friendly": pet_friendly(row["pet_policy"]),
-        "has_virtual_tour": bool(row["virtual_tour_url"]) or "Tour available" in amenities,
+        "has_virtual_tour": bool(clean_virtual_tour_url(row["virtual_tour_url"])) and bool(
+            row["virtual_tour_enabled"] if "virtual_tour_enabled" in row.keys() else clean_virtual_tour_url(row["virtual_tour_url"])
+        ),
         "is_new": _is_new(row["created_at"]),
         "featured": "Featured" in amenities,
         "area": area_for_house(row["city"], row["neighborhood"]),
@@ -519,6 +553,7 @@ def public_house(row, include_private=False):
     if include_private:
         data["ai_notes"] = row["ai_notes"]
         data["photo_urls"] = json.loads(row["photo_urls"] or "[]")
+        data["virtual_tour_enabled"] = bool(data["has_virtual_tour"])
     return data
 
 
@@ -653,6 +688,7 @@ def create_app(test_config=None):
                 amenities TEXT NOT NULL DEFAULT '[]',
                 zillow_url TEXT NOT NULL DEFAULT '',
                 virtual_tour_url TEXT NOT NULL DEFAULT '',
+                virtual_tour_enabled INTEGER NOT NULL DEFAULT 0,
                 photos TEXT NOT NULL DEFAULT '[]',
                 photo_urls TEXT NOT NULL DEFAULT '[]',
                 ai_notes TEXT NOT NULL DEFAULT '',
@@ -752,6 +788,15 @@ def create_app(test_config=None):
         columns = [item[1] for item in conn.execute("PRAGMA table_info(houses)").fetchall()]
         if "view_count" not in columns:
             conn.execute("ALTER TABLE houses ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0")
+        if "virtual_tour_enabled" not in columns:
+            conn.execute("ALTER TABLE houses ADD COLUMN virtual_tour_enabled INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                """
+                UPDATE houses
+                SET virtual_tour_enabled = 1
+                WHERE virtual_tour_url LIKE 'http://%' OR virtual_tour_url LIKE 'https://%'
+                """
+            )
         conn.commit()
         conn.close()
 
@@ -1081,34 +1126,84 @@ def create_app(test_config=None):
     def download_image(url):
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"}:
+            LOG.warning("image download skipped url=%s reason=unsupported url", url)
             return None, "unsupported url"
         req = Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "image/*,*/*;q=0.8"})
         try:
             with urlopen(req, timeout=IMAGE_TIMEOUT) as resp:
-                content_type = resp.headers.get("Content-Type", "")
+                status = int(getattr(resp, "status", 200) or 200)
+                content_type = (resp.headers.get("Content-Type", "") or "").split(";")[0].strip().lower()
                 data = resp.read(MAX_IMAGE_BYTES + 1)
-        except (HTTPError, URLError, TimeoutError, ValueError, OSError) as exc:
-            return None, str(exc)
+        except HTTPError as exc:
+            reason = f"HTTP {exc.code}"
+            LOG.warning("image download failed url=%s reason=%s", url, reason)
+            return None, reason
+        except (URLError, TimeoutError, ValueError, OSError) as exc:
+            reason = str(exc) or "download failed"
+            LOG.warning("image download failed url=%s reason=%s", url, reason)
+            return None, reason
+        if status != 200:
+            reason = f"HTTP {status}"
+            LOG.warning("image download failed url=%s reason=%s", url, reason)
+            return None, reason
         if len(data) > MAX_IMAGE_BYTES:
+            LOG.warning("image download failed url=%s reason=image too large", url)
             return None, "image too large"
+        sniffed, _ext = sniff_image(data)
+        allowed_types = {"image/jpeg", "image/png", "image/webp", "image/gif", "application/octet-stream", "binary/octet-stream", ""}
+        if content_type and content_type not in allowed_types and not content_type.startswith("image/"):
+            LOG.warning("image download failed url=%s reason=unexpected content type %s", url, content_type)
+            return None, f"unexpected content type {content_type}"
+        if content_type.startswith("image/") is False and not sniffed:
+            LOG.warning("image download failed url=%s reason=not an image content_type=%s", url, content_type or "missing")
+            return None, "not an image"
         photo = write_image_bytes(data, content_type)
         if not photo:
+            LOG.warning("image download failed url=%s reason=not an image", url)
             return None, "not an image"
         photo["source_url"] = url
+        LOG.info("image download ok url=%s bytes=%s content_type=%s", url, len(data), photo.get("content_type"))
         return photo, None
 
     def attach_downloaded_photos(photo_urls):
         photos = []
         skipped = []
-        for url in photo_urls:
-            photo, reason = download_image(url)
+        urls = as_url_list(photo_urls)
+        if not urls:
+            LOG.info("no image URLs to download")
+            return photos, skipped
+        for url in urls:
+            try:
+                photo, reason = download_image(url)
+            except Exception as exc:
+                LOG.exception("image download unexpected error url=%s", url)
+                photo, reason = None, str(exc)
             if photo:
                 photos.append(photo)
             else:
                 skipped.append({"url": url, "reason": reason})
-        if photos:
-            photos[0]["cover"] = True
+        photos = normalize_photos(photos)
+        LOG.info("image download complete downloaded=%s skipped=%s", len(photos), len(skipped))
         return photos, skipped
+
+    def image_import_summary(photos, skipped, source_urls):
+        downloaded = len(photos or [])
+        if downloaded:
+            return {
+                "photos_downloaded": downloaded,
+                "photos_skipped": skipped or [],
+                "no_images_found": False,
+                "image_status": f"Downloaded {downloaded} image" + ("" if downloaded == 1 else "s"),
+            }
+        reason = "No images found"
+        if source_urls:
+            reason = "No images found"
+        return {
+            "photos_downloaded": 0,
+            "photos_skipped": skipped or [],
+            "no_images_found": True,
+            "image_status": reason,
+        }
 
     def gemini_day():
         return datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1315,7 +1410,11 @@ def create_app(test_config=None):
             "description": as_text(data.get("description")),
             "amenities": amenities,
             "zillow_url": as_text(data.get("zillow_url")),
-            "virtual_tour_url": as_text(data.get("virtual_tour_url")),
+            "virtual_tour_url": clean_virtual_tour_url(data.get("virtual_tour_url")),
+            "virtual_tour_enabled": tour_flag_enabled(
+                data.get("virtual_tour_enabled"),
+                clean_virtual_tour_url(data.get("virtual_tour_url")),
+            ),
             "photo_urls": photo_urls,
             "ai_notes": as_text(data.get("ai_notes")),
         }
@@ -1329,9 +1428,9 @@ def create_app(test_config=None):
             INSERT INTO houses (
                 id, title, address, city, state, zip_code, neighborhood, rent_price, deposit,
                 beds, baths, sqft, property_type, year_built, available_date, pet_policy, parking,
-                lease_term, description, amenities, zillow_url, virtual_tour_url, photos, photo_urls,
+                lease_term, description, amenities, zillow_url, virtual_tour_url, virtual_tour_enabled, photos, photo_urls,
                 ai_notes, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 house_id,
@@ -1355,7 +1454,11 @@ def create_app(test_config=None):
                 fields.get("description") or "",
                 json.dumps(fields.get("amenities") or []),
                 fields.get("zillow_url") or "",
-                fields.get("virtual_tour_url") or "",
+                clean_virtual_tour_url(fields.get("virtual_tour_url")),
+                tour_flag_enabled(
+                    fields.get("virtual_tour_enabled"),
+                    clean_virtual_tour_url(fields.get("virtual_tour_url")),
+                ),
                 json.dumps(photos),
                 json.dumps(fields.get("photo_urls") or []),
                 fields.get("ai_notes") or "",
@@ -1382,8 +1485,19 @@ def create_app(test_config=None):
                 if status not in HOUSE_STATUSES:
                     raise ValueError("Invalid house status.")
                 updates[field] = status
+            elif field == "virtual_tour_url":
+                updates[field] = clean_virtual_tour_url(value)
             else:
                 updates[field] = as_text(value)
+        next_url = updates["virtual_tour_url"] if "virtual_tour_url" in updates else clean_virtual_tour_url(row["virtual_tour_url"])
+        if "virtual_tour_enabled" in payload or "virtual_tour_url" in payload:
+            requested = payload["virtual_tour_enabled"] if "virtual_tour_enabled" in payload else None
+            if not next_url:
+                updates["virtual_tour_enabled"] = 0
+            elif requested is None:
+                updates["virtual_tour_enabled"] = 1
+            else:
+                updates["virtual_tour_enabled"] = tour_flag_enabled(requested, next_url)
         if "photos" in payload and isinstance(payload["photos"], list):
             updates["photos"] = json.dumps(payload["photos"])
         if not updates:
@@ -1402,23 +1516,29 @@ def create_app(test_config=None):
         LOG.info("lookup start address=%s", address)
         text = gemini_lookup_text(lookup_prompt(address))
         fields, diagnostics = parse_lookup_output(text, address)
-        photos, skipped = attach_downloaded_photos(fields.get("photo_urls") or [])
+        source_urls = fields.get("photo_urls") or []
+        try:
+            photos, skipped = attach_downloaded_photos(source_urls)
+        except Exception:
+            LOG.exception("lookup image download failed address=%s; adding house without photos", address)
+            photos, skipped = [], [{"url": "", "reason": "image download failed"}]
         fields["photos"] = photos
         row = insert_house(fields, status="pending")
         house = public_house(row, include_private=True)
+        image_info = image_import_summary(photos, skipped, source_urls)
         LOG.info(
-            "lookup created house_id=%s address=%s photos=%s skipped=%s",
+            "lookup created house_id=%s address=%s photos=%s skipped=%s no_images=%s",
             house["id"],
             house.get("address"),
             len(photos),
             len(skipped),
+            image_info["no_images_found"],
         )
         return {
             "ok": True,
             "house": house,
-            "photos_downloaded": len(photos),
-            "photos_skipped": skipped,
             "warnings": diagnostics.get("warnings") or [],
+            **image_info,
         }
 
     def filter_public_houses(rows):
@@ -2160,15 +2280,20 @@ def create_app(test_config=None):
             fallback = as_text(item.get("address") or item.get("title")) or f"Imported house {index + 1}"
             try:
                 fields = item if source_format == "report" else normalize_lookup(item, fallback)
-                photos, skipped = attach_downloaded_photos(fields.get("photo_urls") or [])
+                source_urls = fields.get("photo_urls") or []
+                try:
+                    photos, skipped = attach_downloaded_photos(source_urls)
+                except Exception:
+                    LOG.exception("import image download failed address=%s; adding house without photos", fallback)
+                    photos, skipped = [], [{"url": "", "reason": "image download failed"}]
                 fields["photos"] = photos
                 row = insert_house(fields, status=status)
+                image_info = image_import_summary(photos, skipped, source_urls)
                 created.append(
                     {
                         "house": public_house(row, include_private=True),
-                        "photos_downloaded": len(photos),
-                        "photos_skipped": skipped,
                         "warnings": item.get("warnings") or [],
+                        **image_info,
                     }
                 )
             except Exception as exc:
@@ -2182,7 +2307,14 @@ def create_app(test_config=None):
                 warnings=warnings,
                 diagnostics=diagnostics,
             )
-        LOG.info("import complete created=%s errors=%s warnings=%s", len(created), len(errors), len(warnings))
+        houses_without_images = sum(1 for item in created if item.get("no_images_found"))
+        LOG.info(
+            "import complete created=%s errors=%s warnings=%s no_images=%s",
+            len(created),
+            len(errors),
+            len(warnings),
+            houses_without_images,
+        )
         return jsonify(
             {
                 "ok": True,
@@ -2191,6 +2323,16 @@ def create_app(test_config=None):
                 "warnings": warnings,
                 "diagnostics": diagnostics,
                 "count": len(created),
+                "houses_without_images": houses_without_images,
+                "image_status": (
+                    "No images found"
+                    if houses_without_images == len(created)
+                    else (
+                        f"{houses_without_images} house(s) added with No images found"
+                        if houses_without_images
+                        else "Images downloaded for imported houses"
+                    )
+                ),
                 "status": status,
                 "format": source_format,
             }
@@ -2271,16 +2413,24 @@ def create_app(test_config=None):
         if payload.get("url"):
             urls.append(payload.get("url"))
         urls.extend(as_url_list(payload.get("photo_urls")))
+        urls.extend(as_url_list(payload.get("urls")))
+        if request.form.get("urls"):
+            urls.extend(as_url_list(request.form.get("urls")))
+        seen = set()
+        unique_urls = []
         for url in urls:
+            if url not in seen:
+                seen.add(url)
+                unique_urls.append(url)
+        for url in unique_urls:
             photo, reason = download_image(url)
             if photo:
                 added.append(photo)
             else:
                 skipped.append({"url": url, "reason": reason})
-        photos.extend(added)
-        if photos and not any(item.get("cover") for item in photos):
-            photos[0]["cover"] = True
+        photos = normalize_photos(photos + added)
         save_photos(house_id, photos)
+        LOG.info("photos added house_id=%s added=%s skipped=%s total=%s", house_id, len(added), len(skipped), len(photos))
         return jsonify(
             {
                 "ok": True,
@@ -2311,11 +2461,9 @@ def create_app(test_config=None):
                 if photo_id in current:
                     next_photos.append(current.pop(photo_id))
         next_photos.extend(current.values())
-        for item in next_photos:
-            item["cover"] = bool(cover_id) and item.get("id") == cover_id
-        if next_photos and not any(item.get("cover") for item in next_photos):
-            next_photos[0]["cover"] = True
+        next_photos = normalize_photos(next_photos, cover_id=cover_id)
         save_photos(house_id, next_photos)
+        LOG.info("photos reordered house_id=%s count=%s cover=%s", house_id, len(next_photos), next_photos[0]["id"] if next_photos else "")
         return jsonify({"ok": True, "house": public_house(house_row(house_id), include_private=True)})
 
     @app.delete("/api/admin/houses/<house_id>/photos/<photo_id>")
@@ -2335,9 +2483,9 @@ def create_app(test_config=None):
         if not removed:
             return json_error("Photo not found.", 404)
         cleanup_photos([removed])
-        if remaining and not any(item.get("cover") for item in remaining):
-            remaining[0]["cover"] = True
+        remaining = normalize_photos(remaining)
         save_photos(house_id, remaining)
+        LOG.info("photo deleted house_id=%s photo_id=%s remaining=%s", house_id, photo_id, len(remaining))
         return jsonify({"ok": True, "house": public_house(house_row(house_id), include_private=True)})
 
     @app.get("/api/admin/applications")

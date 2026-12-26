@@ -63,3 +63,5 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - Restart gunicorn with `--timeout 120` (or higher) so grounded lookups are not killed by the default 30-second worker timeout. If nginx or Caddy sits in front, raise `proxy_read_timeout` to match.
 - If nginx or Caddy sits in front of gunicorn, forward `CF-Connecting-IP` or `X-Forwarded-For` so visitor location lookup can see the real client IP.
 - Existing SQLite databases gain a `view_count` column automatically on startup.
+- Existing SQLite databases also gain a `virtual_tour_enabled` column. Houses with a valid `http(s)` virtual tour URL are enabled; houses without a tour link stay off.
+- Import and Gemini lookup download `PRIMARY_IMAGE_URL` / `ALL_IMAGE_URLS` into local uploads. Failed or missing image URLs do not block house creation; Admin shows **No images found** so photos can be added later.
