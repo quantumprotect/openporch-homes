@@ -1,4 +1,4 @@
-"""Parse California rental .txt reports and build the house-info prompt."""
+"""Parse Florida and California rental .txt reports and build the house-info prompt."""
 from __future__ import annotations
 
 import json
@@ -27,14 +27,26 @@ FENCE_RE = re.compile(
 KEY_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]{1,80})\s*:\s*(.*)$")
 SECTION_RE = re.compile(r"^\[SECTION_[0-9]{2}_[A-Z0-9_]+\]$")
 EMPTY_TOKENS = {"", "n/a", "na", "none", "null", "nil", "-", "—"}
+STATE_NAME_TO_CODE = {
+    "ca": "CA",
+    "california": "CA",
+    "fl": "FL",
+    "florida": "FL",
+}
+STATE_TOKEN = r"CA|California|FL|Florida"
 NORMALIZED_ADDRESS_RE = re.compile(
-    r"^(?P<street>.+?),\s*(?P<city>[^,]+),\s*(?:CA|California)\s+(?P<zip>\d{5}(?:-\d{4})?)\s*$",
+    rf"^(?P<street>.+?),\s*(?P<city>[^,]+),\s*(?P<state>{STATE_TOKEN})\s+(?P<zip>\d{{5}}(?:-\d{{4}})?)\s*$",
     re.IGNORECASE,
 )
 CITY_ZIP_RE = re.compile(
-    r"(?P<city>[A-Za-z .'-]+),\s*(?:CA|California)\s+(?P<zip>\d{5}(?:-\d{4})?)",
+    rf"(?P<city>[A-Za-z .'-]+),\s*(?P<state>{STATE_TOKEN})\s+(?P<zip>\d{{5}}(?:-\d{{4}})?)",
     re.IGNORECASE,
 )
+STATE_IN_TEXT_RE = re.compile(
+    rf"(?:,\s*|\s+)(?P<state>{STATE_TOKEN})(?:\s+\d{{5}}(?:-\d{{4}})?)?\b",
+    re.IGNORECASE,
+)
+ZIP_RE = re.compile(r"\b(\d{5})(?:-\d{4})?\b")
 
 REPORT_KEYS = (
     "INPUT_ADDRESS",
@@ -160,10 +172,72 @@ def load_prompt_template():
     return PROMPT_PATH.read_text(encoding="utf-8").strip() + "\n"
 
 
+def normalize_state_code(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    mapped = STATE_NAME_TO_CODE.get(text.lower())
+    if mapped:
+        return mapped
+    if len(text) == 2 and text.isalpha():
+        return text.upper()
+    return ""
+
+
+def infer_state_from_text(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    mapped = normalize_state_code(text)
+    if mapped in {"CA", "FL"}:
+        return mapped
+    matches = list(STATE_IN_TEXT_RE.finditer(text))
+    if matches:
+        return normalize_state_code(matches[-1].group("state"))
+    lowered = text.lower()
+    if re.search(r"\bflorida\b", lowered):
+        return "FL"
+    if re.search(r"\bcalifornia\b", lowered):
+        return "CA"
+    return ""
+
+
+def extract_zip_code(value):
+    match = ZIP_RE.search(str(value or ""))
+    return match.group(1) if match else ""
+
+
+def state_from_zip(zip_code):
+    digits = re.sub(r"\D", "", str(zip_code or ""))[:5]
+    if len(digits) != 5:
+        return ""
+    number = int(digits)
+    if 90000 <= number <= 96199:
+        return "CA"
+    if 32000 <= number <= 34999:
+        return "FL"
+    return ""
+
+
+def resolve_house_state(explicit="", *address_parts, zip_code=""):
+    for part in address_parts:
+        found = infer_state_from_text(part)
+        if found in {"CA", "FL"}:
+            return found
+    explicit_code = normalize_state_code(explicit)
+    if explicit_code in {"CA", "FL"}:
+        return explicit_code
+    inferred_zip = zip_code or next((extract_zip_code(part) for part in address_parts if extract_zip_code(part)), "")
+    zip_state = state_from_zip(inferred_zip)
+    if zip_state:
+        return zip_state
+    return "CA"
+
+
 def house_info_prompt(addresses):
     cleaned = [str(item).strip() for item in addresses if str(item).strip()]
     if not cleaned:
-        cleaned = ["<Paste California Address 1 here>"]
+        cleaned = ["<Paste Florida or California Address 1 here>"]
     lines = [f"{index}. {address}" for index, address in enumerate(cleaned, start=1)]
     block = "[ADDRESSES_START]\n" + "\n".join(lines) + "\n[ADDRESSES_END]"
     template = load_prompt_template()
@@ -427,19 +501,34 @@ def parse_address_parts(normalized, fallback=""):
     city = ""
     zip_code = ""
     street = source
+    state = ""
     if source:
         match = NORMALIZED_ADDRESS_RE.match(source)
         if match:
             street = match.group("street").strip()
             city = match.group("city").strip()
             zip_code = match.group("zip").strip()
+            state = normalize_state_code(match.group("state"))
         else:
             city_zip = CITY_ZIP_RE.search(source)
             if city_zip:
                 city = city_zip.group("city").strip(" ,")
                 zip_code = city_zip.group("zip").strip()
                 street = source[: city_zip.start()].strip(" ,") or source
-    return street, city, zip_code
+                state = normalize_state_code(city_zip.group("state"))
+        if not state:
+            state = infer_state_from_text(source)
+        if not zip_code:
+            zip_code = extract_zip_code(source)
+    if fallback and fallback != source:
+        if not city or not zip_code or not state:
+            _street, fallback_city, fallback_zip, fallback_state = parse_address_parts(fallback, "")
+            city = city or fallback_city
+            zip_code = zip_code or fallback_zip
+            state = state or fallback_state
+            if not street or street == source:
+                street = _street or street
+    return street, city, zip_code, state
 
 
 def amenity_items(fields):
@@ -518,7 +607,7 @@ def _title(fields, address, city):
 
 
 def format_ai_notes(fields, warnings):
-    lines = ["California rental report extras:"]
+    lines = ["Florida and California rental report extras:"]
     for key in REPORT_KEYS:
         value = clean_value(fields.get(key))
         if value:
@@ -543,8 +632,16 @@ def map_report_fields(fields, fallback_address="", property_index=1):
         )
     normalized = clean_value(fields.get("NORMALIZED_ADDRESS"))
     input_address = clean_value(fields.get("INPUT_ADDRESS")) or fallback_address
-    street, city, zip_code = parse_address_parts(normalized, input_address)
+    street, city, zip_code, parsed_state = parse_address_parts(normalized, input_address)
     address = normalized or input_address or street
+    state = resolve_house_state(
+        fields.get("STATE") or parsed_state,
+        input_address,
+        fallback_address,
+        normalized,
+        address,
+        zip_code=zip_code,
+    )
     if not address:
         raise ReportParseError(
             f"Property {property_index} is missing INPUT_ADDRESS and NORMALIZED_ADDRESS.",
@@ -575,7 +672,7 @@ def map_report_fields(fields, fallback_address="", property_index=1):
         "title": _title(fields, address, city),
         "address": address,
         "city": city,
-        "state": "CA",
+        "state": state,
         "zip_code": zip_code,
         "neighborhood": clean_value(fields.get("NEIGHBORHOOD_NAME")),
         "rent_price": rent,
@@ -664,7 +761,7 @@ def parse_rental_report(text, fallback_addresses=None):
     if not matches:
         diagnostics["errors"].append("No complete ---PROPERTY_START [N]--- / ---PROPERTY_END [N]--- blocks were found.")
         raise ReportParseError(
-            "No complete property blocks were found in the California rental report.",
+            "No complete property blocks were found in the Florida and California rental report.",
             diagnostics,
         )
     houses = []
@@ -723,7 +820,7 @@ def parse_json_houses(text):
             elif start_obj >= 0 and end_obj > start_obj:
                 parsed = json.loads(raw[start_obj : end_obj + 1])
             else:
-                raise ValueError("Could not parse a California rental .txt report or house JSON from the pasted text.")
+                raise ValueError("Could not parse a Florida or California rental .txt report or house JSON from the pasted text.")
     if isinstance(parsed, list):
         return parsed
     if isinstance(parsed, dict):

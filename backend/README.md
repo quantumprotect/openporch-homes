@@ -16,7 +16,7 @@ python3 app.py
 
 The API listens on `http://127.0.0.1:5010` by default. Point the frontend `config.js` at that host while developing.
 
-Public listings come only from houses an admin publishes. `/api/areas` returns California area metadata and live listing counts; it does not create inventory.
+Public listings come only from houses an admin publishes. `/api/areas` returns Florida and California area metadata and live listing counts; it does not create inventory.
 
 SQLite lives in `DATA_DIR` (default `backend/data/pcr.db`). Uploaded photos live in `UPLOAD_DIR` (default `backend/uploads/`). Both paths are gitignored.
 
@@ -61,7 +61,7 @@ Put nginx or Caddy in front with TLS for `https://realty-api.axionswap.com`. Kee
 - After pulling this update, restart gunicorn so the new endpoints and `view_count` column migration run. Keep `backend/site_design.json` with the backend. No sample listings are seeded.
 - New public endpoints: `/api/areas`, `/api/geo`, `/api/houses/showcase`.
 - New admin endpoints: `/api/admin/houses/bulk-approve`, `/api/admin/houses/bulk-status`, `/api/admin/ai-prompt`, `/api/admin/import`.
-- `/api/admin/ai-prompt` now returns the California rental `.txt` report prompt. `/api/admin/import` accepts pasted JSON, a pasted `.txt` report, or a `.txt` file upload, and can send houses to pending review or the unlisted house list.
+- `/api/admin/ai-prompt` now returns the Florida and California rental `.txt` report prompt. `/api/admin/import` accepts pasted JSON, a pasted `.txt` report, or a `.txt` file upload, and can send houses to pending review or the unlisted house list.
 - Gemini lookup now requests that same `.txt` report, skips thought parts, and allows a larger output budget. Keep `GEMINI_API_KEY` set. Optional: `GEMINI_API_KEYS` (comma-separated fallback keys), `GEMINI_TIMEOUT_SECONDS` (default 120), `GEMINI_MAX_OUTPUT_TOKENS` (default 16384), `LOG_LEVEL`.
 - Existing SQLite databases gain a `gemini_api_keys` table automatically on startup. `GEMINI_API_KEY` and `GEMINI_API_KEYS` are seeded into that table if they are not already stored. Lookups keep using the active key until it hits quota or HTTP 429, then switch to the next key and stay on it. Admin → Site & Contact Settings can add, mask, reorder, activate, and delete keys. Full keys are never returned by the API.
 - Restart gunicorn with `--timeout 120` (or higher) so grounded lookups are not killed by the default 30-second worker timeout. If nginx or Caddy sits in front, raise `proxy_read_timeout` to match.

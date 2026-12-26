@@ -1,19 +1,19 @@
 # Openporch Homes
 
-> Openporch Homes lists California residential house and home rentals at the Owner's Listed Rent Price, the rent agreed directly with the property owner.
+> Openporch Homes lists Florida and California residential house and home rentals at the Owner's Listed Rent Price, the rent agreed directly with the property owner.
 
 Base URL: https://quantumprotect.github.io/openporch-homes/
 
-Openporch Homes helps renters find houses, apartments, condos, townhomes, and studios across California. Homes are listed in Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, the Central Valley, and surrounding communities.
+Openporch Homes helps renters find houses, apartments, condos, townhomes, and studios across Florida and California. Homes are listed in Miami, Orlando, Tampa, Jacksonville, Fort Lauderdale, West Palm Beach, Naples, Sarasota, Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, and surrounding communities.
 
 The Owner's Listed Rent Price is the monthly rent Openporch Homes negotiates with the property owner, then lists with no hidden markup. Compare Rent on each home shows how that listed price sits beside prices on other major rental websites.
 
-Renters can browse available California homes, filter by California region, bedrooms, and price, save favorite homes to an account, view a virtual tour when a listing includes one, and submit a rental application online.
+Renters can browse available Florida and California homes, filter by state and region, bedrooms, and price, save favorite homes to an account, view a virtual tour when a listing includes one, and submit a rental application online.
 
 ## Pages
 
-- [California house rentals](https://quantumprotect.github.io/openporch-homes/): Search available homes, compare rent, save favorites, and apply online
-- [Available listings](https://realty-api.axionswap.com/api/houses): Current public California rental homes
+- [Florida and California house rentals](https://quantumprotect.github.io/openporch-homes/): Search available homes, compare rent, save favorites, and apply online
+- [Available listings](https://realty-api.axionswap.com/api/houses): Current public Florida and California rental homes
 - [Contact](https://quantumprotect.github.io/openporch-homes/#contact): Office details and a way to chat with an agent
 
 ## Contact

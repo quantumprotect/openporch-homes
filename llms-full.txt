@@ -1,14 +1,14 @@
 # Openporch Homes
 
-> Openporch Homes is a California residential rental site for people looking for a house or home to rent. Every public listing shows the Owner's Listed Rent Price, the monthly rent agreed directly with the property owner.
+> Openporch Homes is a Florida and California residential rental site for people looking for a house or home to rent. Every public listing shows the Owner's Listed Rent Price, the monthly rent agreed directly with the property owner.
 
 Base URL: https://quantumprotect.github.io/openporch-homes/
 
 ## What Openporch Homes offers
 
-Openporch Homes lists residential rentals across California, including houses, apartments, condos, townhomes, and studios. Renters can search by city, neighborhood, address, or ZIP code, then narrow the list by California region, bedrooms, bathrooms, rent, and home type.
+Openporch Homes lists residential rentals across Florida and California, including houses, apartments, condos, townhomes, and studios. Renters can search by city, neighborhood, address, or ZIP code, then narrow the list by state, region, bedrooms, bathrooms, rent, and home type.
 
-Coverage includes Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, the Central Valley, Santa Barbara, Palm Springs, and surrounding communities.
+Coverage includes Miami, Orlando, Tampa, Jacksonville, Fort Lauderdale, West Palm Beach, Naples, Sarasota, Los Angeles, San Diego, the San Francisco Bay Area, Sacramento, Fresno, San Jose, Orange County, the Inland Empire, Santa Barbara, Palm Springs, and surrounding communities.
 
 ## Owner's Listed Rent Price
 
@@ -20,8 +20,8 @@ Each home includes Compare Rent. Opening it shows how the Openporch Homes listed
 
 ## How renters use the site
 
-- Browse verified California house and home rentals with photos, rent, beds, baths, and neighborhood details.
-- Filter by California region, bedrooms, and price.
+- Browse verified Florida and California house and home rentals with photos, rent, beds, baths, and neighborhood details.
+- Filter by state, region, bedrooms, and price.
 - Save favorite homes to a renter account and return to them later.
 - View a virtual tour when a listing includes one.
 - Submit an online rental application for a chosen home.
@@ -35,9 +35,9 @@ Each listing shows its own lease term and security deposit. Many homes use a one
 
 ## Pages
 
-- [California house rentals](https://quantumprotect.github.io/openporch-homes/): Homepage with search, areas, listings, application, and contact
-- [Available listings](https://realty-api.axionswap.com/api/houses): Current public California rental homes
-- [California areas](https://realty-api.axionswap.com/api/areas): Area names and live listing counts
+- [Florida and California house rentals](https://quantumprotect.github.io/openporch-homes/): Homepage with search, areas, listings, application, and contact
+- [Available listings](https://realty-api.axionswap.com/api/houses): Current public Florida and California rental homes
+- [Florida and California areas](https://realty-api.axionswap.com/api/areas): Area names and live listing counts
 - [Contact](https://quantumprotect.github.io/openporch-homes/#contact): Agent, email, phone, office, and hours
 
 ## Contact

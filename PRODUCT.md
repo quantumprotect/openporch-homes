@@ -12,11 +12,11 @@ Zero-build HTML/CSS/JS frontend at the repository root for GitHub Pages, plus a 
 
 ## Users
 
-California renters browsing residential listings, saving favorites, applying, and chatting with an agent. The site operator (admin) looks up addresses with Gemini, reviews pending houses, publishes inventory, handles applications, replies in chat, and edits public contact copy.
+Florida and California renters browsing residential listings, saving favorites, applying, and chatting with an agent. The site operator (admin) looks up addresses with Gemini, reviews pending houses, publishes inventory, handles applications, replies in chat, and edits public contact copy.
 
 ## Product Purpose
 
-Openporch Homes is a California residential rental listings site. Renters can search public homes, inspect details, apply, and message an agent. The admin keeps unpublished Gemini lookups off the public site until review. Success is a complete, deployable listings workflow: GitHub Pages frontend, portable Flask backend, and no committed secrets.
+Openporch Homes is a Florida and California residential rental listings site. Renters can search public homes, inspect details, apply, and message an agent. The admin keeps unpublished Gemini lookups off the public site until review. Success is a complete, deployable listings workflow: GitHub Pages frontend, portable Flask backend, and no committed secrets.
 
 ## Positioning
 
@@ -28,17 +28,17 @@ Frontend is intended for GitHub Pages from `main` `/`. Backend is intended for O
 
 ## Capabilities and Constraints
 
-Public: search and filter public houses, California area filters, favorites in `localStorage`, property detail with gallery and virtual tour, Compare Rent on listing cards and house details, tap-to-reveal phone number, renter sign-in/register with email or Openporch Protect captcha, rental application opened from a homepage CTA and rendered from the saved admin form schema (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings, optional rotating top-viewed showcase, admin-selected Default or Christmas website theme, and an optional Holiday Special Rental Offer banner on the homepage and Saved Houses.
+Public: search and filter public houses, Florida and California state and area filters, favorites in `localStorage`, property detail with gallery and virtual tour, Compare Rent on listing cards and house details, tap-to-reveal phone number, renter sign-in/register with email or Openporch Protect captcha, rental application opened from a homepage CTA and rendered from the saved admin form schema (no SSN, government ID, or payment data), applicant-to-agent chat with 3s polling, live site settings, optional rotating top-viewed showcase, admin-selected Default or Christmas website theme, and an optional Holiday Special Rental Offer banner on the homepage and Saved Houses.
 
-Admin: token auth, Gemini API key manager with sticky quota fallback, single and batch Gemini lookup with automatic photo download, California rental `.txt` prompt generation, `.txt` report paste/upload and JSON import for one or many houses, Incoming Push Requests from AI webhooks, public paste URLs, or 1-click prompt links with Accept/Reject before Review, duplicate address checks against the House List and Review List, pending review with bulk approve, inventory list/delist/edit/delete with bulk publish and view counts, other-site rent comparison editing, applications with PDF and ZIP export, application form builder, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, homepage showcase mode, website theme, holiday offer banner, auto price review for newly added official rents, and admin password change.
+Admin: token auth, Gemini API key manager with sticky quota fallback, single and batch Gemini lookup with automatic photo download, Florida and California rental `.txt` prompt generation, `.txt` report paste/upload and JSON import for one or many houses, Incoming Push Requests from AI webhooks, public paste URLs, or 1-click prompt links with Accept/Reject before Review, duplicate address checks against the House List and Review List, pending review with bulk approve, inventory list/delist/edit/delete with bulk publish and view counts, other-site rent comparison editing, applications with PDF and ZIP export, application form builder, registered renters, chat inbox, site settings, Discord alerts, signup verification mode, homepage showcase mode, website theme, holiday offer banner, auto price review for newly added official rents, and admin password change.
 
 House status is `pending`, `delisted`, or `public`. Public API returns only `public` houses.
 
-Do not invent a DRE license number or live listing inventory. Design photography may show homes and California neighborhoods, but it must not be presented as available rental listings. Default office copy is Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment) and the default contact phone is (442) 439-3098. Both remain editable in Admin → Site Settings.
+Do not invent a DRE license number or live listing inventory. Design photography may show homes and Florida or California neighborhoods, but it must not be presented as available rental listings. Default office copy is Carmel-by-the-Sea, CA 93921 (Online Leasing Office — By Appointment) and the default contact phone is (442) 439-3098. Both remain editable in Admin → Site Settings.
 
 ## Brand Commitments
 
-Name: Openporch Homes (`openporchhomes.com`, default contact `hello@openporchhomes.com`). California-focused residential rentals. Visual system: warm cream and linen surfaces, terracotta actions, amber and coastal teal accents, Source Sans 3, and a calm uncluttered layout. Custom logo: welcoming open-porch house mark.
+Name: Openporch Homes (`openporchhomes.com`, default contact `hello@openporchhomes.com`). Florida and California residential rentals. Visual system: warm cream and linen surfaces, terracotta actions, amber and coastal teal accents, Source Sans 3, and a calm uncluttered layout. Custom logo: welcoming open-porch house mark.
 
 ## Evidence on Hand
 

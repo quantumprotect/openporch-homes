@@ -5,8 +5,8 @@
     {
       "id": "search",
       "image": "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80",
-      "title": "Search California",
-      "copy": "Filter by area, rent, beds, baths, and home type until the list feels right."
+      "title": "Search Florida and California",
+      "copy": "Filter by state, area, rent, beds, baths, and home type until the list feels right."
     },
     {
       "id": "save",
@@ -34,14 +34,71 @@
     },
     {
       "image": "https://images.unsplash.com/photo-1501594907352-04cda38ebc29?auto=format&fit=crop&w=1200&q=80",
-      "title": "California neighborhoods",
-      "copy": "Explore Los Angeles, the Bay Area, San Diego, and more, then filter available homes by area."
+      "title": "Florida and California neighborhoods",
+      "copy": "Explore Miami, Orlando, Tampa, Los Angeles, the Bay Area, San Diego, and more, then filter available homes by state and area."
     }
   ],
   "areas": [
     {
+      "id": "miami",
+      "name": "Miami",
+      "state": "FL",
+      "blurb": "Bay light, palms, and easy indoor-outdoor living.",
+      "image": "https://images.unsplash.com/photo-1533106497176-45ae19e68ba2?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Miami", "Miami Beach", "Coral Gables", "Hialeah", "Doral"]
+    },
+    {
+      "id": "orlando",
+      "name": "Orlando",
+      "state": "FL",
+      "blurb": "Lakeside neighborhoods and sunny family homes.",
+      "image": "https://images.unsplash.com/photo-1575089976121-8ed7b2a54265?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Orlando", "Kissimmee", "Winter Park"]
+    },
+    {
+      "id": "tampa",
+      "name": "Tampa",
+      "state": "FL",
+      "blurb": "Gulf breezes, bungalows, and waterfront streets.",
+      "image": "https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Tampa", "St. Petersburg", "Saint Petersburg", "Clearwater", "Brandon"]
+    },
+    {
+      "id": "jacksonville",
+      "name": "Jacksonville",
+      "state": "FL",
+      "blurb": "River city homes, beaches, and room to spread out.",
+      "image": "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Jacksonville", "Jacksonville Beach", "St. Augustine", "Saint Augustine"]
+    },
+    {
+      "id": "fort-lauderdale",
+      "name": "Fort Lauderdale",
+      "state": "FL",
+      "blurb": "Canals, coastal condos, and relaxed patio living.",
+      "image": "https://images.unsplash.com/photo-1512917774080-9991f1c4c750?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Fort Lauderdale", "Hollywood", "Pompano Beach", "Plantation"]
+    },
+    {
+      "id": "west-palm-beach",
+      "name": "West Palm Beach",
+      "state": "FL",
+      "blurb": "Palm-lined avenues and bright coastal houses.",
+      "image": "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["West Palm Beach", "Boca Raton", "Jupiter", "Delray Beach"]
+    },
+    {
+      "id": "naples-sarasota",
+      "name": "Naples / Sarasota",
+      "state": "FL",
+      "blurb": "Gulf towns, gardens, and a slower coastal pace.",
+      "image": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Naples", "Sarasota", "Fort Myers", "Bradenton"]
+    },
+    {
       "id": "los-angeles",
       "name": "Los Angeles",
+      "state": "CA",
       "blurb": "Neighborhood streets, canyon light, and courtyard apartments.",
       "image": "https://images.unsplash.com/photo-1534190760961-74e8c1c5c3da?auto=format&fit=crop&w=1200&q=80",
       "cities": ["Los Angeles", "Pasadena", "Santa Monica", "Long Beach"]
@@ -49,6 +106,7 @@
     {
       "id": "bay-area",
       "name": "San Francisco / Bay Area",
+      "state": "CA",
       "blurb": "Hill homes, Victorians, and walkable city blocks.",
       "image": "https://images.unsplash.com/photo-1501594907352-04cda38ebc29?auto=format&fit=crop&w=1200&q=80",
       "cities": ["San Francisco", "Oakland", "Berkeley"]
@@ -56,13 +114,15 @@
     {
       "id": "san-diego",
       "name": "San Diego",
+      "state": "CA",
       "blurb": "Coastal air, bungalows, and sunny patio living.",
-      "image": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80",
+      "image": "https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=1200&q=80",
       "cities": ["San Diego"]
     },
     {
       "id": "orange-county",
       "name": "Orange County",
+      "state": "CA",
       "blurb": "Beach towns, planned neighborhoods, and family houses.",
       "image": "https://images.unsplash.com/photo-1501183638710-841dd1904471?auto=format&fit=crop&w=1200&q=80",
       "cities": ["Irvine", "Newport Beach", "Anaheim"]
@@ -70,6 +130,7 @@
     {
       "id": "sacramento",
       "name": "Sacramento",
+      "state": "CA",
       "blurb": "Tree-lined streets and comfortable inland homes.",
       "image": "https://images.unsplash.com/photo-1449844908441-8829872d2607?auto=format&fit=crop&w=1200&q=80",
       "cities": ["Sacramento"]
@@ -77,13 +138,15 @@
     {
       "id": "santa-barbara",
       "name": "Santa Barbara",
+      "state": "CA",
       "blurb": "Red tile roofs, gardens, and a slower coastal pace.",
-      "image": "https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=1200&q=80",
+      "image": "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=1200&q=80",
       "cities": ["Santa Barbara"]
     },
     {
       "id": "silicon-valley",
       "name": "Silicon Valley / San Jose",
+      "state": "CA",
       "blurb": "Ranch houses, townhomes, and quiet cul-de-sacs.",
       "image": "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
       "cities": ["San Jose", "Palo Alto", "Mountain View"]
@@ -91,9 +154,26 @@
     {
       "id": "palm-springs",
       "name": "Palm Springs",
+      "state": "CA",
       "blurb": "Desert modern homes, palms, and mountain views.",
       "image": "https://images.unsplash.com/photo-1613490493576-7fde63acd811?auto=format&fit=crop&w=1200&q=80",
       "cities": ["Palm Springs"]
+    },
+    {
+      "id": "fresno",
+      "name": "Fresno",
+      "state": "CA",
+      "blurb": "Valley homes, wide streets, and warm inland light.",
+      "image": "https://images.unsplash.com/photo-1568605114967-8130f3a36994?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Fresno", "Clovis"]
+    },
+    {
+      "id": "inland-empire",
+      "name": "Inland Empire",
+      "state": "CA",
+      "blurb": "Foothill neighborhoods and spacious family houses.",
+      "image": "https://images.unsplash.com/photo-1572120360610-d971b9d7767c?auto=format&fit=crop&w=1200&q=80",
+      "cities": ["Riverside", "San Bernardino", "Ontario", "Rancho Cucamonga"]
     }
   ]
 }

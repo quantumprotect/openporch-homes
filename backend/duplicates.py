@@ -89,7 +89,7 @@ def address_fingerprint(address, city="", zip_code="", state=""):
     if not city_key:
         bits = [part.strip() for part in str(address or "").split(",") if part.strip()]
         if len(bits) >= 2:
-            city_key = normalize_address_text(re.sub(r"\b(ca|california)\b", " ", bits[1], flags=re.I))
+            city_key = normalize_address_text(re.sub(r"\b(ca|california|fl|florida)\b", " ", bits[1], flags=re.I))
             city_key = ZIP_RE.sub(" ", city_key)
             city_key = normalize_address_text(city_key)
     return {

@@ -1,6 +1,6 @@
 # Openporch Homes
 
-California residential rental listings site with a zero-build HTML/CSS/JS frontend and a portable Flask + SQLite backend.
+Florida and California residential rental listings site with a zero-build HTML/CSS/JS frontend and a portable Flask + SQLite backend.
 
 - Public site: https://quantumprotect.github.io/openporch-homes/
 - Admin dashboard: `/admin/` (GitHub Pages also accepts `/admin`)
