@@ -8,6 +8,7 @@ import re
 import sqlite3
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
@@ -3487,6 +3488,183 @@ class PacificCrestTests(unittest.TestCase):
         )
         self.assertEqual(kept.status_code, 201, kept.get_json())
         self.assertEqual(kept.get_json()["house"]["lease_term"], "Month-to-month")
+
+    def test_backend_sitemap_lists_published_share_urls_only(self):
+        token = self.login()
+        pending = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Pending home", "address": "1 Pending St", "city": "Fresno", "rent_price": 1800, "status": "pending"},
+        )
+        pending_id = pending.get_json()["house"]["id"]
+        delisted = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Unlisted home", "address": "2 Quiet St", "city": "Fresno", "rent_price": 1900, "status": "delisted"},
+        )
+        delisted_id = delisted.get_json()["house"]["id"]
+        public_id = self._publish_house(title="Published home", address="3 Live St", city="Fresno", rent_price=2100)
+        response = self.client.get("/sitemap.xml")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("xml", response.content_type)
+        xml_text = response.get_data(as_text=True)
+        root = ET.fromstring(xml_text)
+        self.assertTrue(root.tag.endswith("urlset"))
+        locs = [node.text for node in root.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
+        if not locs:
+            locs = [node.text for node in root.findall(".//loc")]
+        self.assertIn("https://quantumprotect.github.io/openporch-homes/", locs)
+        self.assertTrue(any(loc.endswith("/share/" + public_id) for loc in locs))
+        self.assertFalse(any(pending_id in (loc or "") for loc in locs))
+        self.assertFalse(any(delisted_id in (loc or "") for loc in locs))
+        lastmods = [node.text for node in root.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}lastmod")]
+        if not lastmods:
+            lastmods = [node.text for node in root.findall(".//lastmod")]
+        self.assertTrue(lastmods)
+        self.assertTrue(all(value and len(value) >= 10 for value in lastmods))
+
+    def test_backend_robots_and_llms_discovery_files(self):
+        public_id = self._publish_house(title="Discovery home", address="9 Oak St", city="Sacramento", rent_price=2400)
+        robots = self.client.get("/robots.txt")
+        self.assertEqual(robots.status_code, 200)
+        robots_text = robots.get_data(as_text=True)
+        self.assertIn("Allow: /share/", robots_text)
+        self.assertIn("Allow: /sitemap.xml", robots_text)
+        self.assertIn("Allow: /llms.txt", robots_text)
+        self.assertIn("Disallow: /api/admin/", robots_text)
+        self.assertIn("User-agent: Googlebot", robots_text)
+        self.assertIn("User-agent: OAI-SearchBot", robots_text)
+        self.assertIn("Sitemap:", robots_text)
+        llms = self.client.get("/llms.txt")
+        self.assertEqual(llms.status_code, 200)
+        self.assertIn("text/markdown", llms.content_type)
+        llms_text = llms.get_data(as_text=True)
+        self.assertIn("Openporch Homes", llms_text)
+        self.assertIn("Owner's Listed Rent Price", llms_text)
+        self.assertIn("California", llms_text)
+        self.assertIn("/share/" + public_id, llms_text)
+        self.assertIn("hello@openporchhomes.com", llms_text)
+
+    def test_share_page_includes_json_ld_and_open_graph(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Schema House",
+                "address": "40 Pine St",
+                "city": "San Diego",
+                "state": "CA",
+                "zip_code": "92101",
+                "rent_price": 3600,
+                "beds": 2,
+                "baths": 2,
+                "sqft": 1100,
+                "property_type": "House",
+                "status": "delisted",
+            },
+        )
+        house_id = created.get_json()["house"]["id"]
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+        page = self.client.get("/share/" + house_id)
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn('property="og:title"', html)
+        self.assertIn('property="og:description"', html)
+        self.assertIn('property="og:url"', html)
+        self.assertIn('property="og:type"', html)
+        self.assertIn('name="twitter:card"', html)
+        self.assertIn('name="twitter:title"', html)
+        self.assertIn('name="twitter:description"', html)
+        self.assertIn('rel="canonical"', html)
+        self.assertNotIn(".html", html.split('rel="canonical"', 1)[1][:180])
+        match = re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)
+        self.assertIsNotNone(match)
+        data = json.loads(match.group(1))
+        self.assertEqual(data["@type"], "SingleFamilyResidence")
+        self.assertEqual(data["address"]["addressRegion"], "CA")
+        self.assertEqual(data["address"]["addressLocality"], "San Diego")
+        self.assertEqual(data["offers"]["priceCurrency"], "USD")
+        self.assertEqual(data["offers"]["price"], 3600)
+        self.assertEqual(data["numberOfBedrooms"], 2)
+        self.assertEqual(data["numberOfBathroomsTotal"], 2)
+
+    def test_static_seo_files_and_homepage_json_ld(self):
+        root = Path(__file__).resolve().parent.parent
+        robots = (root / "robots.txt").read_text(encoding="utf-8")
+        self.assertIn("User-agent: *", robots)
+        self.assertIn("User-agent: Googlebot", robots)
+        self.assertIn("User-agent: Bingbot", robots)
+        self.assertIn("User-agent: GPTBot", robots)
+        self.assertIn("User-agent: PerplexityBot", robots)
+        self.assertIn("User-agent: ClaudeBot", robots)
+        self.assertIn("Allow: /", robots)
+        self.assertIn("Disallow: /admin/", robots)
+        self.assertIn("Disallow: /admin.html", robots)
+        self.assertIn("Sitemap: https://quantumprotect.github.io/openporch-homes/sitemap.xml", robots)
+
+        sitemap = ET.parse(root / "sitemap.xml").getroot()
+        self.assertTrue(sitemap.tag.endswith("urlset"))
+        sitemap_text = (root / "sitemap.xml").read_text(encoding="utf-8")
+        self.assertIn("https://quantumprotect.github.io/openporch-homes/", sitemap_text)
+        self.assertIn("<changefreq>daily</changefreq>", sitemap_text)
+        self.assertIn("<priority>1.0</priority>", sitemap_text)
+        self.assertIn("<lastmod>", sitemap_text)
+
+        llms = (root / "llms.txt").read_text(encoding="utf-8")
+        llms_full = (root / "llms-full.txt").read_text(encoding="utf-8")
+        self.assertTrue(llms.startswith("# Openporch Homes"))
+        self.assertIn("Owner's Listed Rent Price", llms)
+        self.assertIn("Compare Rent", llms)
+        self.assertTrue(llms_full.startswith("# Openporch Homes"))
+        self.assertIn("California", llms_full)
+
+        manifest = json.loads((root / "site.webmanifest").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "Openporch Homes")
+        self.assertEqual(manifest["short_name"], "Openporch")
+        self.assertTrue(manifest["description"])
+        self.assertEqual(manifest["theme_color"], "#9E3F2C")
+        self.assertEqual(manifest["background_color"], "#F6EFE4")
+        icon_srcs = {icon["src"] for icon in manifest["icons"]}
+        self.assertIn("favicon-192.png", icon_srcs)
+        self.assertIn("apple-touch-icon.png", icon_srcs)
+
+        index_html = (root / "index.html").read_text(encoding="utf-8")
+        self.assertIn('rel="canonical" href="https://quantumprotect.github.io/openporch-homes/"', index_html)
+        self.assertIn('rel="manifest" href="./site.webmanifest"', index_html)
+        blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', index_html, re.S)
+        self.assertTrue(blocks)
+        parsed = [json.loads(block) for block in blocks]
+        graph = parsed[0].get("@graph") or parsed
+        types = []
+        faq = None
+        for item in graph:
+            item_type = item.get("@type")
+            if isinstance(item_type, list):
+                types.extend(item_type)
+            else:
+                types.append(item_type)
+            if item_type == "FAQPage" or (isinstance(item_type, list) and "FAQPage" in item_type):
+                faq = item
+        self.assertIn("RealEstateAgent", types)
+        self.assertIn("Organization", types)
+        self.assertIn("WebSite", types)
+        self.assertIn("FAQPage", types)
+        self.assertIsNotNone(faq)
+        for question in faq["mainEntity"]:
+            name = question["name"]
+            answer = question["acceptedAnswer"]["text"]
+            self.assertIn("<summary>" + name + "</summary>", index_html)
+            self.assertIn("<p>" + answer + "</p>", index_html)
+
+        admin_index = (root / "admin" / "index.html").read_text(encoding="utf-8")
+        admin_html = (root / "admin.html").read_text(encoding="utf-8")
+        self.assertIn('content="noindex, nofollow"', admin_index)
+        self.assertIn('content="noindex, nofollow"', admin_html)
 
 
 if __name__ == "__main__":
