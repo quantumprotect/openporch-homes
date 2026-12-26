@@ -936,6 +936,7 @@
     if (!$("prompt-include-push") || !$("prompt-include-push").checked) return "";
     const config = state.pushConfig || {};
     const endpoint = config.endpoint_url || "https://realty-api.axionswap.com/api/ingest/<token>";
+    const headerEndpoint = endpoint.replace(/\/api\/ingest\/[^/]+$/, "/api/ingest");
     const adminBase = (config.admin_push_base_url || "https://quantumprotect.github.io/openporch-homes/admin/").replace(/\/?$/, "/");
     const mode = (document.querySelector('input[name="prompt_push_mode"]:checked') || {}).value || "webhook";
     if (mode === "link") {
@@ -956,7 +957,7 @@
       "After you finish the California rental report, POST the exact formatted report text to:",
       endpoint,
       "Use Content-Type: text/plain, or JSON {\"report_text\":\"<the exact report>\",\"source_label\":\"<your AI name>\"}.",
-      "You may also send header X-OpenPorch-Push-Token or Authorization: Bearer <token> to POST https://realty-api.axionswap.com/api/ingest.",
+      "You may also send header X-OpenPorch-Push-Token or Authorization: Bearer <token> to POST " + headerEndpoint + ".",
       "Do not change the report schema. A successful push only queues Incoming Push Requests. An OpenPorch admin must Accept or Reject before any house enters Review.",
     ].join("\n");
   }
