@@ -395,7 +395,7 @@ a { color: var(--blue); text-underline-offset: 3px; }
   position: fixed;
   right: 16px;
   bottom: 16px;
-  z-index: 50;
+  z-index: 70;
   min-height: 48px;
   border: 0;
   border-radius: 999px;
@@ -410,7 +410,7 @@ a { color: var(--blue); text-underline-offset: 3px; }
   position: fixed;
   right: 16px;
   bottom: 76px;
-  z-index: 51;
+  z-index: 71;
   width: min(360px, calc(100% - 24px));
   height: min(520px, calc(100vh - 110px));
   background: var(--surface);

@@ -319,7 +319,11 @@
       $("detail-modal").hidden = true;
       document.getElementById("apply").scrollIntoView({ behavior: "smooth" });
     }
-    if (event.target.id === "detail-chat" && state.detail) openChat(state.detail);
+    if (event.target.id === "detail-chat" && state.detail) {
+      const house = state.detail;
+      $("detail-modal").hidden = true;
+      openChat(house);
+    }
     const chip = event.target.closest("[data-filter]");
     if (chip) {
       const key = chip.getAttribute("data-filter");
