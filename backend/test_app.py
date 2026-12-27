@@ -8,6 +8,7 @@ import re
 import socket
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 import xml.etree.ElementTree as ET
@@ -1912,7 +1913,7 @@ class PacificCrestTests(unittest.TestCase):
         )
         self.assertEqual(override.status_code, 200, override.get_json())
         self.assertEqual(override.get_json()["house"]["rent_price"], 3550)
-        self.assertEqual(override.get_json()["house"]["deposit"], 1800)
+        self.assertEqual(override.get_json()["house"]["deposit"], 3550)
         self.assertEqual(len(override.get_json()["house"]["rent_comparisons"]), 3)
 
         missing_monthly = self._report([
@@ -3326,6 +3327,15 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(floored.get_json()["house"]["rent_price"], 1900)
         self.assertEqual(floored.get_json()["house"]["deposit"], 1900)
         self.assertEqual(floored.get_json()["house"]["price_review_base_rent"], 1700)
+
+        rent_edit = self.client.put(
+            f"/api/admin/houses/{manual.get_json()['house']['id']}",
+            headers=self.auth(token),
+            json={"rent_price": 2550},
+        )
+        self.assertEqual(rent_edit.status_code, 200, rent_edit.get_json())
+        self.assertEqual(rent_edit.get_json()["house"]["rent_price"], 2550)
+        self.assertEqual(rent_edit.get_json()["house"]["deposit"], 2550)
 
     def test_single_source_image_filter_prefers_amh_then_zillow_then_redfin_then_rent(self):
         amh_mixed = [
@@ -4823,6 +4833,162 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("loading=\"lazy\"", app_js)
         self.assertIn("listing-more", (root / "index.html").read_text(encoding="utf-8"))
         self.assertIn("compact=1", admin_js)
+        self.assertIn("pending-photo-status", (root / "admin" / "index.html").read_text(encoding="utf-8"))
+        self.assertIn("Downloading photos in background", admin_js)
+        self.assertIn("you can publish now", admin_js)
+
+    def test_existing_houses_backfill_deposit_to_rent(self):
+        token = self.login()
+        pending = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Pending deposit drift", "address": "70 Review St", "city": "Fresno", "rent_price": 2400, "status": "pending"},
+        )
+        listed = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Listed deposit drift", "address": "71 List St", "city": "Fresno", "rent_price": 2600, "status": "delisted"},
+        )
+        self.assertEqual(pending.status_code, 201, pending.get_json())
+        self.assertEqual(listed.status_code, 201, listed.get_json())
+        pending_id = pending.get_json()["house"]["id"]
+        listed_id = listed.get_json()["house"]["id"]
+        conn = sqlite3.connect(self.app.config["DATABASE"])
+        conn.execute("UPDATE houses SET deposit = 900 WHERE id = ?", (pending_id,))
+        conn.execute("UPDATE houses SET deposit = 1100 WHERE id = ?", (listed_id,))
+        conn.commit()
+        conn.close()
+
+        restarted = create_app(
+            {
+                "TESTING": True,
+                "DATA_DIR": self.app.config["DATA_DIR"],
+                "UPLOAD_DIR": self.app.config["UPLOAD_DIR"],
+                "DATABASE": self.app.config["DATABASE"],
+                "SECRET_KEY": "test-secret-key",
+                "ADMIN_PASSWORD": "test-admin-password",
+                "GEMINI_API_KEY": "test-gemini-key",
+                "GEMINI_PACE_SECONDS": 0,
+            }
+        )
+        client = restarted.test_client()
+        login = client.post("/api/admin/login", json={"password": "test-admin-password"})
+        self.assertEqual(login.status_code, 200, login.get_json())
+        headers = self.auth(login.get_json()["token"])
+        pending_house = client.get(f"/api/admin/houses/{pending_id}", headers=headers).get_json()["house"]
+        listed_house = client.get(f"/api/admin/houses/{listed_id}", headers=headers).get_json()["house"]
+        self.assertEqual(pending_house["deposit"], 2400)
+        self.assertEqual(listed_house["deposit"], 2600)
+        public_id = listed_id
+        client.post(f"/api/admin/houses/{public_id}/status", headers=headers, json={"status": "public"})
+        public_house = client.get(f"/api/houses/{public_id}").get_json()["house"]
+        self.assertEqual(public_house["deposit"], 2600)
+
+    def test_push_accept_sets_deposit_to_reviewed_rent(self):
+        admin = self.login()
+        self._enable_auto_price_review(admin)
+        push = self._push_config(admin)
+        report = self._report([
+            self._report_property(
+                1,
+                "80 Deposit Push, Sacramento, CA",
+                "Sacramento",
+                "95814",
+                rent="$3,600",
+                extras={"SECURITY_DEPOSIT_USD": "$1,200"},
+            ),
+        ])
+        queued = self.client.post("/api/ingest/" + push["token"], data=report, content_type="text/plain")
+        self.assertEqual(queued.status_code, 201, queued.get_json())
+        preview = self.client.get("/api/admin/push-requests?status=pending", headers=self.auth(admin)).get_json()
+        self.assertNotIn("deposit", preview["requests"][0]["houses"][0])
+        with patch("price_review.random.choice", return_value=100):
+            accepted = self.client.post(
+                f"/api/admin/push-requests/{queued.get_json()['request_id']}/accept",
+                headers=self.auth(admin),
+                json={},
+            )
+        self.assertEqual(accepted.status_code, 200, accepted.get_json())
+        house = accepted.get_json()["created"][0]["house"]
+        self.assertEqual(house["rent_price"], 3500)
+        self.assertEqual(house["deposit"], 3500)
+
+    def test_publish_while_photos_caching_keeps_background_download(self):
+        token = self.login()
+        self.app.config["IMAGE_CACHE_ASYNC"] = True
+        jpeg = self._tiny_jpeg()
+        release = threading.Event()
+        started = threading.Event()
+        image_url = "https://cdn.amh.com/fl00047/cache-publish/image-1-3000x2000.jpg"
+
+        def fake_image(req, timeout=10):
+            started.set()
+            release.wait(timeout=8)
+            return FakeResponse(jpeg, content_type="image/jpeg")
+
+        report = self._report([
+            self._report_property(
+                1,
+                "90 Cache Publish Ave, Tampa, FL",
+                "Tampa",
+                "33602",
+                rent="$2,450",
+                state="FL",
+                extras={
+                    "PRIMARY_IMAGE_URL": image_url,
+                    "ALL_IMAGE_URLS": image_url,
+                    "PRIMARY_LISTING_URL": "https://www.amh.com/p/fl/tampa/90-cache-publish-ave",
+                },
+            )
+        ]).replace("STATE: California", "STATE: Florida")
+
+        with patch("app.urlopen", side_effect=fake_image):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+            self.assertEqual(imported.status_code, 201, imported.get_json())
+            house = imported.get_json()["created"][0]["house"]
+            house_id = house["id"]
+            self.assertEqual(house["status"], "pending")
+            self.assertEqual(house["image_cache_status"], "caching")
+            self.assertFalse(house["photos"])
+            self.assertTrue(started.wait(timeout=4))
+
+            conn = sqlite3.connect(self.app.config["DATABASE"])
+            job = conn.execute(
+                "SELECT status FROM image_cache_jobs WHERE house_id = ? ORDER BY created_at DESC LIMIT 1",
+                (house_id,),
+            ).fetchone()
+            conn.close()
+            self.assertIsNotNone(job)
+            self.assertIn(job[0], {"pending", "running"})
+
+            published = self._publish_admin_house(token, house_id)
+            self.assertEqual(published["status"], "public")
+            self.assertEqual(published["image_cache_status"], "caching")
+
+            conn = sqlite3.connect(self.app.config["DATABASE"])
+            job_after = conn.execute(
+                "SELECT status FROM image_cache_jobs WHERE house_id = ? ORDER BY created_at DESC LIMIT 1",
+                (house_id,),
+            ).fetchone()
+            conn.close()
+            self.assertIsNotNone(job_after)
+            self.assertIn(job_after[0], {"pending", "running"})
+
+            release.set()
+            cached = self._wait_for_photos(token, house_id, timeout=10)
+            self.assertTrue(cached["photos"])
+            self.assertEqual(cached["image_cache_status"], "ready")
+            public_house = self.client.get(f"/api/houses/{house_id}").get_json()["house"]
+            self.assertEqual(public_house["status"], "public")
+            self.assertTrue(public_house["photos"])
+            self.assertTrue(public_house["photos"][0]["url"].startswith("/api/uploads/"))
+            photo_res = self.client.get(public_house["photos"][0]["url"])
+            self.assertEqual(photo_res.status_code, 200)
+            self.assertTrue(photo_res.get_data())
 
 
 if __name__ == "__main__":
