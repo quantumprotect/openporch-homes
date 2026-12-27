@@ -61,7 +61,14 @@
     applicationForm: null,
     applyFiles: {},
     pendingApplyHouseId: "",
+    visibleCount: 18,
+    houseDetails: {},
+    savedHouses: [],
   };
+  const FETCH_TIMEOUT_MS = 60000;
+  const FETCH_RETRIES = 2;
+  const CARD_THUMB_WIDTH = 600;
+  const GALLERY_THUMB_WIDTH = 240;
 
   const $ = (id) => document.getElementById(id);
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -77,41 +84,99 @@
     return API + path;
   }
 
-  function listingPhotoUrl(path) {
+  function listingPhotoUrl(path, width) {
     if (!path) return "";
-    if (path.startsWith("/api/uploads/") || path.startsWith("/uploads/")) return API + path;
-    if (path.startsWith("http://") || path.startsWith("https://")) {
+    let url = "";
+    if (path.startsWith("/api/uploads/") || path.startsWith("/uploads/")) url = API + path;
+    else if (path.startsWith("http://") || path.startsWith("https://")) {
       try {
         const parsed = new URL(path, API || location.origin);
-        if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) return path;
+        if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) url = path;
       } catch (_err) { /* ignore invalid listing photo URLs */ }
     }
-    return "";
+    if (!url) return "";
+    if (!width) return url;
+    try {
+      const parsed = new URL(url, API || location.origin);
+      if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) {
+        parsed.searchParams.set("w", String(width));
+        return parsed.toString();
+      }
+    } catch (_err) { /* keep original listing photo URL */ }
+    return url;
   }
 
-  function authHeaders(path, extra = {}) {
-    const headers = { "Content-Type": "application/json", ...extra };
+  function listingPageSize() {
+    return window.matchMedia("(max-width: 720px)").matches ? 12 : 18;
+  }
+
+  function authHeaders(path, extra = {}, hasBody = false) {
+    const headers = { ...extra };
+    if (hasBody && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
     if (path.startsWith("/api/renter") && state.renterToken) headers.Authorization = "Bearer " + state.renterToken;
     else if (state.userToken) headers.Authorization = "Bearer " + state.userToken;
     else if (state.renterToken) headers.Authorization = "Bearer " + state.renterToken;
     return headers;
   }
 
+  function wait(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   async function api(path, options = {}) {
-    const headers = authHeaders(path, options.headers || {});
+    const method = String(options.method || "GET").toUpperCase();
+    const timeoutMs = options.timeoutMs || FETCH_TIMEOUT_MS;
+    const retries = options.retries ?? (method === "GET" ? FETCH_RETRIES : 0);
+    const headers = authHeaders(path, options.headers || {}, Boolean(options.body));
     if (options.body instanceof FormData) delete headers["Content-Type"];
-    const res = await fetch(API + path, {
-      ...options,
-      headers,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(data.error || "Request failed");
-      err.status = res.status;
-      err.data = data;
-      throw err;
+    let lastError = null;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(API + path, {
+          ...options,
+          headers,
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => {
+          throw new Error("The server returned an unreadable response.");
+        });
+        if (!res.ok) {
+          const err = new Error(data.error || "Request failed");
+          err.status = res.status;
+          err.data = data;
+          if (attempt < retries && res.status >= 500) {
+            lastError = err;
+            await wait(400 * (attempt + 1));
+            continue;
+          }
+          throw err;
+        }
+        return data;
+      } catch (err) {
+        lastError = err;
+        const aborted = err && (err.name === "AbortError" || err.name === "TimeoutError");
+        const retryable = aborted || !err.status;
+        if (attempt < retries && retryable) {
+          await wait(400 * (attempt + 1));
+          continue;
+        }
+        if (aborted) throw new Error("The request took too long. Please try again.");
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    return data;
+    throw lastError || new Error("Request failed");
+  }
+
+  async function ensureHouseDetail(houseId) {
+    if (!houseId) return null;
+    if (state.houseDetails[houseId] && state.houseDetails[houseId].photos) return state.houseDetails[houseId];
+    const data = await api("/api/houses/" + houseId);
+    if (data.house) state.houseDetails[houseId] = data.house;
+    return data.house || null;
   }
 
   function saveFavorites() {
@@ -153,10 +218,12 @@
       return;
     }
     try {
-      const data = await api("/api/users/saved-houses");
-      state.favorites = new Set(data.ids || []);
+      const data = await api("/api/users/saved-houses?compact=1");
+      state.savedHouses = data.houses || [];
+      state.favorites = new Set(data.ids || state.savedHouses.map((house) => house.id));
       saveFavorites();
     } catch (_err) {
+      state.savedHouses = [];
       state.favorites = new Set();
       saveFavorites();
     }
@@ -352,10 +419,12 @@
     return `<img src="${escapeHtml(url)}" alt="${escapeHtml(alt || "")}" decoding="async" referrerpolicy="no-referrer" ${extra}>`;
   }
 
-  function cardMedia(house) {
-    const src = listingPhotoUrl(house.cover_url);
+  function cardMedia(house, index = 0) {
+    const src = listingPhotoUrl(house.cover_url, CARD_THUMB_WIDTH);
     if (!src) return `<div class="placeholder">Photos coming soon</div>`;
-    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(house.title || house.address)}" decoding="async" referrerpolicy="no-referrer">`;
+    const loading = index < 4 ? "eager" : "lazy";
+    const priority = index < 2 ? ` fetchpriority="high"` : "";
+    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(house.title || house.address)}" width="600" height="450" loading="${loading}" decoding="async"${priority} referrerpolicy="no-referrer">`;
   }
 
   function escapeHtml(value) {
@@ -420,11 +489,11 @@
     });
   }
 
-  function listingCard(house) {
+  function listingCard(house, index = 0) {
     const saved = state.favorites.has(house.id);
     return `<article class="card" data-id="${house.id}">
       <div class="card-media">
-        ${cardMedia(house)}
+        ${cardMedia(house, index)}
         ${badges(house)}
         <button class="heart" type="button" data-fav="${house.id}" aria-pressed="${saved}" aria-label="${saved ? "Saved" : "Save"}">${saved ? "Saved" : "Save"}</button>
       </div>
@@ -461,13 +530,24 @@
           : "Try a wider search, or chat with an agent for help finding a home.")
         : "New homes will show up here with photos, rent, and neighborhood details. Chat with an agent if you would like help finding a place.";
     }
-    grid.innerHTML = list.map(listingCard).join("");
+    const visible = list.slice(0, state.visibleCount);
+    grid.innerHTML = visible.map((house, index) => listingCard(house, index)).join("");
+    const more = $("listing-more");
+    if (more) {
+      more.hidden = visible.length >= list.length;
+      const remaining = Math.max(0, list.length - visible.length);
+      more.textContent = remaining ? ("Show more homes (" + remaining + " left)") : "Show more homes";
+    }
     renderAllPhoneReveals();
     fillHouseSelect();
     bindImages(grid);
     syncAreaControls();
     renderShowcase();
     requestAnimationFrame(() => grid.classList.remove("is-filtering"));
+  }
+
+  function resetListingPage() {
+    state.visibleCount = listingPageSize();
   }
 
   function applyHouseSelect() {
@@ -702,9 +782,9 @@
       ? "Top viewed homes near you, rotating every 10 seconds."
       : "A few homes worth a closer look, with rent, photos, and neighborhood details.";
     $("featured-row").classList.toggle("is-rotating", showcaseModeOn());
-    $("featured-row").innerHTML = featuredList.map((house) => `
+    $("featured-row").innerHTML = featuredList.map((house, index) => `
       <button class="feature-card" type="button" data-id="${house.id}">
-        ${house.cover_url ? imgTag(listingPhotoUrl(house.cover_url), house.title) : `<div class="placeholder">Photos coming soon</div>`}
+        ${house.cover_url ? imgTag(listingPhotoUrl(house.cover_url, CARD_THUMB_WIDTH), house.title, `width="600" height="150" loading="${index < 3 ? "eager" : "lazy"}"${index === 0 ? ' fetchpriority="high"' : ""}`) : `<div class="placeholder">Photos coming soon</div>`}
         <div class="pad">
           <h3>${escapeHtml(house.title || house.address)}</h3>
           <p>${money(house.rent_price)} · ${escapeHtml(house.city)}</p>
@@ -781,6 +861,7 @@
     setInputValue("q", state.filters.q);
     setInputValue("dq", state.filters.q);
     syncSearchClear();
+    resetListingPage();
     renderListings();
   }
 
@@ -865,6 +946,7 @@
     state.filters.area = areaId || "";
     const area = AREAS.find((item) => item.id === state.filters.area);
     if (area && area.state) state.filters.state = area.state;
+    resetListingPage();
     renderListings();
     renderShowcase();
     if (scroll) document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
@@ -874,6 +956,7 @@
     state.filters.state = stateId || "";
     const area = AREAS.find((item) => item.id === state.filters.area);
     if (area && state.filters.state && area.state !== state.filters.state) state.filters.area = "";
+    resetListingPage();
     renderListings();
     renderShowcase();
   }
@@ -952,8 +1035,13 @@
     return prices.length ? Math.min(...prices) : null;
   }
 
-  function openCompareRent(house) {
+  async function openCompareRent(house) {
     if (!house) return;
+    if (!Array.isArray(house.rent_comparisons)) {
+      try {
+        house = await ensureHouseDetail(house.id) || house;
+      } catch (_err) { /* show the empty comparison state if details fail */ }
+    }
     const others = rentComparisons(house);
     const ours = house.rent_price;
     const lowest = lowestOtherRent(house);
@@ -989,13 +1077,34 @@
       || (state.detail && state.detail.id === houseId ? state.detail : null);
   }
 
-  function openDetail(house) {
+  function relatedHouses(house) {
+    if (!house) return [];
+    const area = houseArea(house);
+    const city = String(house.city || "").toLowerCase();
+    return state.houses.filter((item) => {
+      if (item.id === house.id) return false;
+      if (area && houseArea(item) === area) return true;
+      return city && String(item.city || "").toLowerCase() === city;
+    }).slice(0, 6);
+  }
+
+  async function openDetail(house) {
+    if (!house) return;
     state.detail = house;
     state.photoIndex = 0;
     $("detail-title").textContent = house.title || house.address;
     renderDetail();
     openOverlay($("detail-modal"));
     trackHouseView(house.id);
+    if (!house.photos || !house.description) {
+      try {
+        const full = await ensureHouseDetail(house.id);
+        if (full && state.detail && state.detail.id === house.id) {
+          state.detail = full;
+          renderDetail();
+        }
+      } catch (_err) { /* keep the compact listing preview if details fail */ }
+    }
   }
 
   function renderDetail() {
@@ -1004,15 +1113,16 @@
     const photos = house.photos && house.photos.length ? house.photos : (house.cover_url ? [{ url: house.cover_url }] : []);
     const current = photos[state.photoIndex];
     const embed = tourEmbed(house.virtual_tour_url);
+    const related = relatedHouses(house);
     $("detail-content").innerHTML = `
       <div class="gallery">
         <div class="gallery-main">
-          ${current ? `<img id="gallery-image" src="${listingPhotoUrl(current.url)}" alt="">` : `<div class="placeholder">Photos coming soon</div>`}
+          ${current ? `<img id="gallery-image" src="${listingPhotoUrl(current.url)}" alt="" decoding="async" fetchpriority="high">` : `<div class="placeholder">Photos coming soon</div>`}
           ${photos.length > 1 ? `<button class="gallery-nav prev" type="button" data-gallery="-1" aria-label="Previous photo">‹</button>
           <button class="gallery-nav next" type="button" data-gallery="1" aria-label="Next photo">›</button>` : ""}
         </div>
         ${photos.length ? `<div class="thumbs">${photos.map((photo, i) =>
-          `<button type="button" data-thumb="${i}" aria-current="${i === state.photoIndex}"><img src="${listingPhotoUrl(photo.url)}" alt=""></button>`
+          `<button type="button" data-thumb="${i}" aria-current="${i === state.photoIndex}"><img src="${listingPhotoUrl(photo.url, GALLERY_THUMB_WIDTH)}" alt="" loading="lazy" decoding="async"></button>`
         ).join("")}</div>` : ""}
       </div>
       <div class="detail-body">
@@ -1045,6 +1155,15 @@
           <button class="btn btn-primary" type="button" id="detail-apply">Apply Now</button>
           <button class="btn btn-secondary" type="button" id="detail-chat">Chat with an Agent</button>
         </div>
+        ${related.length ? `<div class="related-homes">
+          <h3>More homes nearby</h3>
+          <div class="related-row">${related.map((item, index) => `
+            <button class="related-card" type="button" data-related="${item.id}">
+              ${item.cover_url ? `<img src="${escapeHtml(listingPhotoUrl(item.cover_url, CARD_THUMB_WIDTH))}" alt="${escapeHtml(item.title || item.address)}" width="600" height="450" loading="lazy" decoding="async">` : `<div class="placeholder">Photos coming soon</div>`}
+              <span>${escapeHtml(item.title || item.address)}</span>
+              <small>${money(item.rent_price)} · ${escapeHtml(item.city || "")}</small>
+            </button>`).join("")}</div>
+        </div>` : ""}
       </div>`;
     renderAllPhoneReveals();
     bindImages($("detail-content"));
@@ -1250,6 +1369,7 @@
   function applyCatalog(houses, areas) {
     state.houses = houses || [];
     state.areas = areas || [];
+    resetListingPage();
     renderShowcase();
     renderListings();
   }
@@ -1257,20 +1377,21 @@
   async function load() {
     renderSkeletons();
     syncAreaControls();
+    resetListingPage();
     await loadDesign();
     try {
       const [settings, houses, areas] = await Promise.all([
-        api("/api/settings"),
-        api("/api/houses"),
+        api("/api/settings").catch(() => ({ settings: {} })),
+        api("/api/houses?compact=1"),
         api("/api/areas").catch(() => ({ areas: [] })),
       ]);
-      applySettings(settings.settings);
+      applySettings(settings.settings || {});
       const apiHouses = houses.houses || [];
       state.apiHouseIds = new Set(apiHouses.map((house) => house.id));
       $("status").hidden = true;
       if (showcaseModeOn()) {
         try {
-          const showcase = await api("/api/houses/showcase");
+          const showcase = await api("/api/houses/showcase?compact=1");
           state.showcase = showcase.houses || [];
         } catch (_err) {
           state.showcase = [...apiHouses].sort((a, b) => (b.view_count || 0) - (a.view_count || 0)).slice(0, 6);
@@ -1429,6 +1550,13 @@
       openCompareRent(findHouseById(compareBtn.getAttribute("data-compare-rent")));
       return;
     }
+    const relatedBtn = event.target.closest("[data-related]");
+    if (relatedBtn) {
+      event.stopPropagation();
+      const house = findHouseById(relatedBtn.getAttribute("data-related"));
+      if (house) openDetail(house);
+      return;
+    }
     const suggestBtn = event.target.closest("[data-suggest-kind]");
     if (suggestBtn) {
       applySuggestion(suggestBtn.getAttribute("data-suggest-kind"), suggestBtn.getAttribute("data-suggest-value"));
@@ -1486,6 +1614,7 @@
       const key = chip.getAttribute("data-filter");
       state.filters[key] = !state.filters[key];
       chip.setAttribute("aria-pressed", String(state.filters[key]));
+      resetListingPage();
       renderListings();
     }
   });
@@ -1494,6 +1623,7 @@
     event.preventDefault();
     hideSuggestions();
     readFiltersFromHero();
+    resetListingPage();
     renderListings();
     document.getElementById("listings").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   });
@@ -1502,6 +1632,7 @@
       readFiltersFromHero();
       syncSearchClear();
       renderSuggestions();
+      resetListingPage();
       renderListings();
     });
     $("q").addEventListener("focus", () => renderSuggestions());
@@ -1563,9 +1694,16 @@
     state.filters.property_type = $("dtype").value;
     state.filters.sort = $("dsort").value;
     closeOverlay($("filter-drawer"));
+    resetListingPage();
     renderListings();
   });
 
+  if ($("listing-more")) {
+    $("listing-more").addEventListener("click", () => {
+      state.visibleCount += listingPageSize();
+      renderListings();
+    });
+  }
   $("detail-close").addEventListener("click", () => closeOverlay($("detail-modal")));
   $("detail-modal").addEventListener("click", (event) => { if (event.target.id === "detail-modal") closeOverlay($("detail-modal")); });
   $("compare-rent-close").addEventListener("click", () => closeOverlay($("compare-rent-modal")));
@@ -1838,12 +1976,16 @@
       return;
     }
     await loadSavedHouses();
-    const houses = state.houses.filter((house) => state.favorites.has(house.id));
-    $("saved-list").innerHTML = houses.map((house) => `<article class="saved-item">
-      <strong>${escapeHtml(house.title || house.address)}</strong>
-      <div class="muted">${escapeHtml([house.city, money(house.rent_price)].filter(Boolean).join(" · "))}</div>
-      <button class="btn btn-secondary" type="button" data-open-saved="${house.id}">View house</button>
+    const houses = (state.savedHouses.length ? state.savedHouses : state.houses.filter((house) => state.favorites.has(house.id)));
+    $("saved-list").innerHTML = houses.map((house, index) => `<article class="saved-item">
+      ${house.cover_url ? `<img class="saved-thumb" src="${escapeHtml(listingPhotoUrl(house.cover_url, CARD_THUMB_WIDTH))}" alt="" width="120" height="90" loading="${index < 4 ? "eager" : "lazy"}" decoding="async">` : ""}
+      <div>
+        <strong>${escapeHtml(house.title || house.address)}</strong>
+        <div class="muted">${escapeHtml([house.city, money(house.rent_price)].filter(Boolean).join(" · "))}</div>
+        <button class="btn btn-secondary" type="button" data-open-saved="${house.id}">View house</button>
+      </div>
     </article>`).join("") || `<p class="muted">No saved houses yet.</p>`;
+    bindImages($("saved-list"));
     openOverlay($("saved-modal"));
   });
   $("saved-close").addEventListener("click", () => closeOverlay($("saved-modal")));

@@ -1791,7 +1791,7 @@ class PacificCrestTests(unittest.TestCase):
             json={"status": "public"},
         )
         self.assertEqual(published.status_code, 200, published.get_json())
-        public_list = self.client.get("/api/houses").get_json()["houses"]
+        public_list = self.client.get("/api/houses?full=1").get_json()["houses"]
         public_house = next(item for item in public_list if item["id"] == house_id)
         self.assertEqual(public_house["rent_comparisons"][0]["source"], "Zillow")
         self.assertEqual(public_house["rent_price"], 3200)
@@ -3451,7 +3451,7 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(len(house["photos"]), 12)
         self.assertFalse(payload["no_images_found"])
         self.assertEqual(sorted(seen), sorted(zillow_urls))
-        pending = self.client.get("/api/admin/houses?status=pending", headers=self.auth(token)).get_json()["houses"]
+        pending = self.client.get("/api/admin/houses?status=pending&full=1", headers=self.auth(token)).get_json()["houses"]
         queued = next(item for item in pending if item["id"] == house["id"])
         self.assertEqual(len(queued["photos"]), 12)
 
@@ -4671,6 +4671,158 @@ class PacificCrestTests(unittest.TestCase):
             self.assertEqual(published["status"], "public")
             self.assertNotIn("cdn.amh.com", json.dumps(public_house))
             self.assertTrue(public_house["photos"][0]["url"].startswith("/api/uploads/"))
+
+    def _large_jpeg(self, size=(960, 640)):
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", size, (176, 92, 58)).save(buf, format="JPEG", quality=88)
+        return buf.getvalue()
+
+    def test_compact_list_payloads_gzip_and_detail_compatibility(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "Compact payload house",
+                "address": "400 Compact Ave",
+                "city": "Tampa",
+                "state": "FL",
+                "zip_code": "33602",
+                "rent_price": 2800,
+                "beds": 3,
+                "baths": 2,
+                "description": "A long description that should stay off the compact list payload. " * 20,
+                "amenities": ["Yard", "Featured"],
+                "status": "delisted",
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.get_json())
+        house_id = created.get_json()["house"]["id"]
+        upload = self.client.post(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            data={"photo": (io.BytesIO(self._large_jpeg()), "front.jpg")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(upload.status_code, 200, upload.get_json())
+        self.client.post(
+            f"/api/admin/houses/{house_id}/status",
+            headers=self.auth(token),
+            json={"status": "public"},
+        )
+
+        compact = self.client.get("/api/houses")
+        self.assertEqual(compact.status_code, 200)
+        compact_house = compact.get_json()["houses"][0]
+        self.assertEqual(compact_house["id"], house_id)
+        self.assertTrue(compact_house["cover_url"].startswith("/api/uploads/"))
+        self.assertEqual(compact_house["photo_count"], 1)
+        self.assertNotIn("photos", compact_house)
+        self.assertNotIn("description", compact_house)
+        self.assertNotIn("amenities", compact_house)
+        self.assertNotIn("rent_comparisons", compact_house)
+        self.assertLess(len(compact.get_data()), 4000)
+
+        full = self.client.get("/api/houses?full=1").get_json()["houses"][0]
+        self.assertTrue(full["photos"])
+        self.assertIn("description", full)
+        self.assertGreater(len(json.dumps(full)), len(json.dumps(compact_house)))
+
+        detail = self.client.get(f"/api/houses/{house_id}").get_json()["house"]
+        self.assertTrue(detail["photos"])
+        self.assertIn("description", detail)
+        self.assertEqual(detail["cover_url"], compact_house["cover_url"])
+
+        admin_compact = self.client.get("/api/admin/houses", headers=self.auth(token)).get_json()["houses"][0]
+        self.assertEqual(admin_compact["photo_count"], 1)
+        self.assertNotIn("photos", admin_compact)
+        admin_full = self.client.get("/api/admin/houses?full=1", headers=self.auth(token)).get_json()["houses"][0]
+        self.assertTrue(admin_full["photos"])
+        admin_detail = self.client.get(f"/api/admin/houses/{house_id}", headers=self.auth(token)).get_json()["house"]
+        self.assertTrue(admin_detail["photos"])
+
+        showcase = self.client.get("/api/houses/showcase").get_json()["houses"][0]
+        self.assertNotIn("photos", showcase)
+        self.assertIn("cover_url", showcase)
+
+        gzip_res = self.client.get("/api/houses", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(gzip_res.status_code, 200)
+        self.assertEqual(gzip_res.headers.get("Content-Encoding"), "gzip")
+        self.assertIn("Accept-Encoding", gzip_res.headers.get("Vary", ""))
+        import gzip as gzip_lib
+        decoded = json.loads(gzip_lib.decompress(gzip_res.get_data()).decode("utf-8"))
+        self.assertEqual(decoded["count"], 1)
+        self.assertLess(len(gzip_res.get_data()), len(compact.get_data()))
+
+        signup = self.client.post("/api/users/signup", json={"email": "saved-compact@example.com", "password": "save-pass-1"})
+        self.assertEqual(signup.status_code, 201, signup.get_json())
+        user_token = signup.get_json()["token"]
+        saved = self.client.post("/api/users/saved-houses", headers=self.auth(user_token), json={"house_id": house_id})
+        self.assertEqual(saved.status_code, 201, saved.get_json())
+        saved_list = self.client.get("/api/users/saved-houses", headers=self.auth(user_token)).get_json()["houses"][0]
+        self.assertNotIn("photos", saved_list)
+        self.assertEqual(saved_list["photo_count"], 1)
+
+    def test_upload_thumbnails_and_immutable_cache_headers(self):
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Thumb house", "address": "12 Thumb St", "city": "Orlando", "status": "pending"},
+        )
+        house_id = created.get_json()["house"]["id"]
+        original = self._large_jpeg((1200, 800))
+        upload = self.client.post(
+            f"/api/admin/houses/{house_id}/photos",
+            headers=self.auth(token),
+            data={"photo": (io.BytesIO(original), "yard.jpg")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(upload.status_code, 200, upload.get_json())
+        photo = upload.get_json()["house"]["photos"][0]
+        original_res = self.client.get(photo["url"])
+        self.assertEqual(original_res.status_code, 200)
+        self.assertIn("max-age=31536000", original_res.headers.get("Cache-Control", ""))
+        self.assertIn("immutable", original_res.headers.get("Cache-Control", ""))
+        etag = original_res.headers.get("ETag")
+        self.assertTrue(etag)
+        cached = self.client.get(photo["url"], headers={"If-None-Match": etag})
+        self.assertEqual(cached.status_code, 304)
+
+        thumb = self.client.get(photo["url"] + "?w=600")
+        self.assertEqual(thumb.status_code, 200)
+        self.assertIn(thumb.headers.get("Content-Type"), {"image/webp", "image/jpeg"})
+        self.assertLess(len(thumb.get_data()), len(original_res.get_data()))
+        self.assertIn("max-age=31536000", thumb.headers.get("Cache-Control", ""))
+        self.assertIn("immutable", thumb.headers.get("Cache-Control", ""))
+        thumb_etag = thumb.headers.get("ETag")
+        thumb_cached = self.client.get(photo["url"] + "?w=600", headers={"If-None-Match": thumb_etag})
+        self.assertEqual(thumb_cached.status_code, 304)
+
+        again = self.client.get(photo["url"] + "?w=600")
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.get_data(), thumb.get_data())
+
+        fallback = self.client.get(photo["url"] + "?w=not-a-width")
+        self.assertEqual(fallback.status_code, 200)
+        self.assertEqual(fallback.get_data(), original_res.get_data())
+
+    def test_frontend_listing_fetch_uses_mobile_safe_timeout(self):
+        root = Path(__file__).resolve().parent.parent
+        app_js = (root / "app.js").read_text(encoding="utf-8")
+        admin_js = (root / "admin.js").read_text(encoding="utf-8")
+        self.assertIn("FETCH_TIMEOUT_MS = 60000", app_js)
+        self.assertIn("FETCH_TIMEOUT_MS = 60000", admin_js)
+        self.assertIn("AbortController", app_js)
+        self.assertIn("AbortController", admin_js)
+        self.assertNotIn("FETCH_TIMEOUT_MS = 5000", app_js)
+        self.assertNotIn("FETCH_TIMEOUT_MS = 8000", admin_js)
+        self.assertIn("/api/houses?compact=1", app_js)
+        self.assertIn("loading=\"lazy\"", app_js)
+        self.assertIn("listing-more", (root / "index.html").read_text(encoding="utf-8"))
+        self.assertIn("compact=1", admin_js)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ Gemini lookups use urllib.request against the Generative Language REST API.
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import hmac
 import io
@@ -99,9 +100,12 @@ from push_ingest import (
 from image_cache import (
     content_hash,
     content_type_allows_image,
+    ensure_thumbnail,
     is_local_upload_url,
     optimize_image_bytes,
+    parse_thumb_width,
     sniff_image,
+    thumb_dirname,
     url_hash,
     verify_image_bytes,
     write_cached_bytes,
@@ -693,6 +697,7 @@ def public_house(row, include_private=False):
         "virtual_tour_url": clean_virtual_tour_url(row["virtual_tour_url"]),
         "photos": photos,
         "cover_url": next((p.get("url") for p in photos if p.get("cover")), photos[0]["url"] if photos else ""),
+        "photo_count": len(photos),
         "no_images_found": not photos,
         "image_cache_status": (
             row["image_cache_status"]
@@ -724,6 +729,68 @@ def public_house(row, include_private=False):
         data["price_review_adjustment"] = adjustment
         data["price_review_applied"] = adjustment not in (None, "", 0, 0.0)
     return data
+
+
+PUBLIC_LIST_FIELDS = (
+    "id",
+    "title",
+    "address",
+    "city",
+    "state",
+    "zip_code",
+    "neighborhood",
+    "rent_price",
+    "beds",
+    "baths",
+    "sqft",
+    "property_type",
+    "cover_url",
+    "photo_count",
+    "no_images_found",
+    "virtual_tour_url",
+    "has_virtual_tour",
+    "pet_friendly",
+    "is_new",
+    "featured",
+    "area",
+    "view_count",
+    "status",
+    "created_at",
+)
+ADMIN_LIST_FIELDS = PUBLIC_LIST_FIELDS + (
+    "updated_at",
+    "image_cache_status",
+    "price_review_base_rent",
+    "price_review_adjustment",
+    "price_review_applied",
+    "is_duplicate",
+    "duplicate_warning",
+    "duplicate_lists",
+    "matches",
+    "existing_matches",
+)
+
+
+def compact_house(house, admin=False):
+    fields = ADMIN_LIST_FIELDS if admin else PUBLIC_LIST_FIELDS
+    data = {field: house.get(field) for field in fields}
+    if data.get("photo_count") is None:
+        photos = house.get("photos") or []
+        data["photo_count"] = len(photos)
+        if not data.get("cover_url") and photos:
+            data["cover_url"] = photos[0].get("url") or ""
+        data["no_images_found"] = not photos
+    return data
+
+
+def request_wants_full_houses():
+    full = as_text(request.args.get("full")).lower()
+    if full in {"1", "true", "yes"}:
+        return True
+    compact = as_text(request.args.get("compact") or request.args.get("summary")).lower()
+    if compact in {"0", "false", "no"}:
+        return True
+    return False
 
 
 RENTAL_AREAS = (
@@ -839,6 +906,103 @@ def create_app(test_config=None):
         CORS(app, resources={r"/api/*": {"origins": allowed}})
 
     app.secret_key = app.config["SECRET_KEY"]
+
+    COMPRESSIBLE_MIMES = (
+        "application/json",
+        "application/javascript",
+        "application/xml",
+        "image/svg+xml",
+        "text/css",
+        "text/html",
+        "text/plain",
+        "text/xml",
+    )
+    UPLOAD_CACHE_CONTROL = "public, max-age=31536000, immutable"
+
+    def mime_is_compressible(mimetype):
+        mime = (mimetype or "").split(";")[0].strip().lower()
+        if mime.startswith("text/"):
+            return True
+        return mime in COMPRESSIBLE_MIMES
+
+    @app.after_request
+    def compress_text_response(response):
+        accept = (request.headers.get("Accept-Encoding") or "").lower()
+        vary = response.headers.get("Vary")
+        if not vary:
+            response.headers["Vary"] = "Accept-Encoding"
+        elif "accept-encoding" not in vary.lower():
+            response.headers["Vary"] = vary + ", Accept-Encoding"
+        if "gzip" not in accept:
+            return response
+        if response.direct_passthrough or response.status_code < 200 or response.status_code in {204, 304}:
+            return response
+        if response.headers.get("Content-Encoding"):
+            return response
+        if not mime_is_compressible(response.mimetype):
+            return response
+        payload = response.get_data()
+        if not payload or len(payload) < 256:
+            return response
+        compressed = gzip.compress(payload, compresslevel=6)
+        if len(compressed) >= len(payload):
+            return response
+        response.set_data(compressed)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Content-Length"] = str(len(compressed))
+        return response
+
+    def upload_etag(token):
+        return '"' + str(token) + '"'
+
+    def maybe_not_modified(etag):
+        incoming = request.headers.get("If-None-Match") or ""
+        if not incoming:
+            return None
+        candidates = {part.strip() for part in incoming.split(",") if part.strip()}
+        bare = etag.strip('"')
+        if etag in candidates or bare in candidates or ("W/" + etag) in candidates:
+            response = Response(status=304)
+            response.headers["ETag"] = etag
+            response.headers["Cache-Control"] = UPLOAD_CACHE_CONTROL
+            return response
+        return None
+
+    def send_cached_upload(path, mime, etag_token):
+        etag = upload_etag(etag_token)
+        cached = maybe_not_modified(etag)
+        if cached:
+            return cached
+        response = send_file(
+            path,
+            mimetype=mime,
+            conditional=False,
+            etag=False,
+            max_age=31536000,
+            download_name=Path(path).name,
+        )
+        response.headers["Cache-Control"] = UPLOAD_CACHE_CONTROL
+        response.headers["ETag"] = etag
+        response.headers["Accept-Ranges"] = "bytes"
+        return response
+
+    def guess_upload_mime(filename):
+        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        if mime == "application/octet-stream":
+            suffix = Path(filename).suffix.lower()
+            mime = {
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".png": "image/png",
+                ".gif": "image/gif",
+                ".webp": "image/webp",
+            }.get(suffix, mime)
+        return mime
+
+    def list_houses_payload(houses, admin=False):
+        if request_wants_full_houses():
+            return houses
+        return [compact_house(house, admin=admin) for house in houses]
 
     def db():
         if "db" not in g:
@@ -2807,7 +2971,7 @@ def create_app(test_config=None):
     @app.get("/api/houses/showcase")
     def public_showcase():
         location = lookup_ip_location(client_ip())
-        houses = showcase_houses(location, limit=6)
+        houses = list_houses_payload(showcase_houses(location, limit=6))
         mode = get_settings().get("homepage_showcase_mode") or "standard"
         return jsonify(
             {
@@ -2825,7 +2989,7 @@ def create_app(test_config=None):
         rows = db().execute(
             "SELECT * FROM houses WHERE status = 'public' ORDER BY created_at DESC"
         ).fetchall()
-        houses = filter_public_houses(rows)
+        houses = list_houses_payload(filter_public_houses(rows))
         return jsonify({"ok": True, "houses": houses, "count": len(houses)})
 
     @app.get("/api/houses/<house_id>")
@@ -2873,6 +3037,17 @@ def create_app(test_config=None):
     def brand_favicon_192():
         return send_brand_icon("favicon-192.png", "image/png")
 
+    @app.get("/api/uploads/thumbs/<filename>")
+    @app.get("/uploads/thumbs/<filename>")
+    def uploaded_thumb_file(filename):
+        if not SAFE_FILENAME.match(filename):
+            return json_error("Invalid filename.", 400)
+        directory = Path(app.config["UPLOAD_DIR"]) / thumb_dirname()
+        path = directory / filename
+        if not path.is_file():
+            return json_error("File not found.", 404)
+        return send_cached_upload(path, guess_upload_mime(filename), "thumb-" + filename)
+
     @app.get("/api/uploads/<filename>")
     @app.get("/uploads/<filename>")
     def uploaded_file(filename):
@@ -2882,11 +3057,13 @@ def create_app(test_config=None):
         path = directory / filename
         if not path.exists():
             return json_error("File not found.", 404)
-        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        if mime == "application/octet-stream":
-            suffix = Path(filename).suffix.lower()
-            mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}.get(suffix, mime)
-        return send_from_directory(directory, filename, mimetype=mime)
+        width = parse_thumb_width(request.args.get("w") or request.args.get("width"))
+        if width:
+            thumb_path, thumb_mime = ensure_thumbnail(directory, filename, width)
+            if thumb_path and thumb_path != path:
+                mime = thumb_mime or guess_upload_mime(thumb_path.name)
+                return send_cached_upload(thumb_path, mime, f"{filename}-w{width}-{thumb_path.suffix}")
+        return send_cached_upload(path, guess_upload_mime(filename), filename)
 
     @app.get("/api/application-form")
     def public_application_form():
@@ -3425,6 +3602,7 @@ def create_app(test_config=None):
                     ]
                 ).lower()
             ]
+        houses = list_houses_payload(houses, admin=True)
         return jsonify({"ok": True, "houses": houses, "count": len(houses)})
 
     @app.post("/api/admin/houses")
@@ -5323,7 +5501,7 @@ def create_app(test_config=None):
     @app.get("/api/users/saved-houses")
     @require_saver
     def list_saved_houses():
-        houses = saved_house_rows(current_saver_id())
+        houses = list_houses_payload(saved_house_rows(current_saver_id()))
         return jsonify({"ok": True, "houses": houses, "ids": [house["id"] for house in houses], "count": len(houses)})
 
     @app.post("/api/users/saved-houses")
