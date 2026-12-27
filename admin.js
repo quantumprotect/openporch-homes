@@ -1,7 +1,12 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", promptTemplates: { CA: "", FL: "" }, copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", promptTemplates: { CA: "", FL: "" }, copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false, pendingVisible: 24, housesVisible: 24, openEditors: new Set(), houseDetails: {}, selectedPending: new Set(), selectedHouses: new Set() };
+  const FETCH_TIMEOUT_MS = 60000;
+  const FETCH_RETRIES = 2;
+  const ADMIN_PAGE_SIZE = 24;
+  const ADMIN_THUMB_WIDTH = 240;
+  const ADMIN_PHOTO_WIDTH = 480;
 
   const $ = (id) => document.getElementById(id);
   let lockedScrollY = 0;
@@ -77,38 +82,99 @@
   function escapeHtml(value) {
     return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   }
-  function photoUrl(path) {
+  function photoUrl(path, width) {
     if (!path) return "";
-    if (path.startsWith("/api/uploads/") || path.startsWith("/uploads/")) return API + path;
-    if (path.startsWith("http://") || path.startsWith("https://")) {
+    let url = "";
+    if (path.startsWith("/api/uploads/") || path.startsWith("/uploads/")) url = API + path;
+    else if (path.startsWith("http://") || path.startsWith("https://")) {
       try {
         const parsed = new URL(path, API || location.origin);
-        if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) return path;
+        if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) url = path;
       } catch (_err) { /* ignore invalid listing photo URLs */ }
-      return "";
+      if (!url) return "";
+    } else {
+      url = API + path;
     }
-    return API + path;
+    if (!width) return url;
+    try {
+      const parsed = new URL(url, API || location.origin);
+      if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) {
+        parsed.searchParams.set("w", String(width));
+        return parsed.toString();
+      }
+    } catch (_err) { /* keep original photo URL */ }
+    return url;
+  }
+  function wait(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
   async function api(path, options = {}) {
+    const method = String(options.method || "GET").toUpperCase();
+    const timeoutMs = options.timeoutMs || FETCH_TIMEOUT_MS;
+    const retries = options.retries ?? (method === "GET" ? FETCH_RETRIES : 0);
     const headers = { ...(options.headers || {}) };
-    if (!(options.body instanceof FormData)) headers["Content-Type"] = "application/json";
+    if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
     if (state.token) headers.Authorization = "Bearer " + state.token;
-    const res = await fetch(API + path, { ...options, headers });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      logout();
-      throw new Error("Please sign in again.");
+    let lastError = null;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(API + path, { ...options, headers, signal: controller.signal });
+        const data = await res.json().catch(() => {
+          throw new Error("The server returned an unreadable response.");
+        });
+        if (res.status === 401) {
+          logout();
+          throw new Error("Please sign in again.");
+        }
+        if (!res.ok) {
+          const details = [];
+          (data.errors || []).forEach((item) => {
+            details.push(typeof item === "string" ? item : (item.error || JSON.stringify(item)));
+          });
+          ((data.diagnostics && data.diagnostics.errors) || []).forEach((item) => details.push(item));
+          const extra = details.filter(Boolean).slice(0, 6).join(" ");
+          const err = new Error([data.error || "Request failed", extra].filter(Boolean).join(" "));
+          err.status = res.status;
+          if (attempt < retries && res.status >= 500) {
+            lastError = err;
+            await wait(400 * (attempt + 1));
+            continue;
+          }
+          throw err;
+        }
+        return data;
+      } catch (err) {
+        lastError = err;
+        if (err && err.message === "Please sign in again.") throw err;
+        const aborted = err && (err.name === "AbortError" || err.name === "TimeoutError");
+        if (attempt < retries && (aborted || !err.status)) {
+          await wait(400 * (attempt + 1));
+          continue;
+        }
+        if (aborted) throw new Error("The request took too long. Please try again.");
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    if (!res.ok) {
-      const details = [];
-      (data.errors || []).forEach((item) => {
-        details.push(typeof item === "string" ? item : (item.error || JSON.stringify(item)));
-      });
-      ((data.diagnostics && data.diagnostics.errors) || []).forEach((item) => details.push(item));
-      const extra = details.filter(Boolean).slice(0, 6).join(" ");
-      throw new Error([data.error || "Request failed", extra].filter(Boolean).join(" "));
-    }
-    return data;
+    throw lastError || new Error("Request failed");
+  }
+  async function ensureAdminHouse(houseId) {
+    if (state.houseDetails[houseId] && state.houseDetails[houseId].photos) return state.houseDetails[houseId];
+    const data = await api("/api/admin/houses/" + houseId);
+    if (data.house) state.houseDetails[houseId] = data.house;
+    return data.house;
+  }
+  function houseCoverUrl(house) {
+    if (house && house.cover_url) return house.cover_url;
+    const photos = (house && house.photos) || [];
+    return photos[0] ? photos[0].url : "";
+  }
+  function housePhotoCount(house) {
+    if (house && house.photo_count != null) return Number(house.photo_count) || 0;
+    return ((house && house.photos) || []).length;
   }
 
   function showImportNotes(data) {
@@ -372,12 +438,13 @@
     });
   }
 
-  function editorHtml(house, pending) {
-    const photos = house.photos || [];
-    return `<article class="item" data-house="${house.id}">
-      <div class="item-head">
+  function houseHeadHtml(house, pending, expanded) {
+    const selected = pending ? state.selectedPending.has(house.id) : state.selectedHouses.has(house.id);
+    const cover = houseCoverUrl(house);
+    const photoCount = housePhotoCount(house);
+    return `<div class="item-head">
         <label class="choice select-house">
-          <input type="checkbox" data-select="${house.id}" data-select-group="${pending ? "pending" : "houses"}">
+          <input type="checkbox" data-select="${house.id}" data-select-group="${pending ? "pending" : "houses"}"${selected ? " checked" : ""}>
         </label>
         <div>
           <strong>${escapeHtml(house.title || house.address || "Untitled house")}</strong>
@@ -385,10 +452,34 @@
           <div class="view-count">${Number(house.view_count || 0)} view${Number(house.view_count || 0) === 1 ? "" : "s"}</div>
           ${priceReviewNote(house)}
           ${duplicateBadge(house)}
-          ${photos.length ? "" : `<div class="no-images-badge">No images found</div>`}
+          ${photoCount ? `<div class="muted">${photoCount} photo${photoCount === 1 ? "" : "s"}</div>` : `<div class="no-images-badge">No images found</div>`}
         </div>
-        ${photos[0] ? `<img class="thumb" src="${photoUrl(photos[0].url)}" alt="">` : `<div class="thumb thumb-empty">No images found</div>`}
+        ${cover ? `<img class="thumb" src="${photoUrl(cover, ADMIN_THUMB_WIDTH)}" alt="" width="88" height="66" loading="lazy" decoding="async">` : `<div class="thumb thumb-empty">No images found</div>`}
       </div>
+      ${expanded ? "" : `<div class="row house-summary-actions">
+        <button class="btn btn-secondary" type="button" data-edit-house="${house.id}">Edit house</button>
+        ${pending ? `
+          <button class="btn btn-secondary" type="button" data-approve="${house.id}">Approve (unlisted)</button>
+          <button class="btn btn-primary" type="button" data-publish="${house.id}">Approve & list publicly</button>
+          <button class="btn btn-danger" type="button" data-discard="${house.id}">Discard</button>
+        ` : `
+          <button class="btn btn-secondary" type="button" data-toggle="${house.id}" data-status="${house.status}">${house.status === "public" ? "Delist" : "List Publicly"}</button>
+          <button class="btn btn-secondary" type="button" data-share="${house.id}">Share Listing</button>
+          <button class="btn btn-danger" type="button" data-delete="${house.id}">Delete</button>
+        `}
+      </div>`}`;
+  }
+
+  function listItemHtml(house, pending) {
+    const full = state.openEditors.has(house.id) ? (state.houseDetails[house.id] || house) : null;
+    if (full && full.photos) return editorHtml(full, pending);
+    return `<article class="item" data-house="${house.id}">${houseHeadHtml(house, pending, false)}</article>`;
+  }
+
+  function editorHtml(house, pending) {
+    const photos = house.photos || [];
+    return `<article class="item is-editing" data-house="${house.id}">
+      ${houseHeadHtml(house, pending, true)}
       <form class="editor" data-edit="${house.id}">
         ${HOUSE_FIELDS.map((field) => {
           if (field === "available_date") return availableDateFieldHtml(house);
@@ -430,7 +521,7 @@
           <div class="photos" data-photos="${house.id}">
             ${photos.map((photo, index) => `<div class="photo-tile${index === 0 ? " is-cover" : ""}" draggable="true" data-photo-tile="${photo.id}" data-house="${house.id}">
               <div class="photo-pos">${index === 0 ? "Cover · #1" : "#" + (index + 1)}</div>
-              <img src="${photoUrl(photo.url)}" alt="">
+              <img src="${photoUrl(photo.url, ADMIN_PHOTO_WIDTH)}" alt="" loading="lazy" decoding="async">
               <div class="photo-actions">
                 <button class="btn btn-secondary" type="button" data-move="${house.id}" data-photo="${photo.id}" data-dir="-1" ${index === 0 ? "disabled" : ""}>Move left</button>
                 <button class="btn btn-secondary" type="button" data-move="${house.id}" data-photo="${photo.id}" data-dir="1" ${index === photos.length - 1 ? "disabled" : ""}>Move right</button>
@@ -461,21 +552,74 @@
     </article>`;
   }
 
+  function renderAdminHouseList(kind) {
+    const pending = kind === "pending";
+    const houses = pending ? state.pending : state.houses;
+    const visibleCount = pending ? state.pendingVisible : state.housesVisible;
+    const root = pending ? $("pending-list") : $("houses-list");
+    const more = pending ? $("pending-more") : $("houses-more");
+    if (!houses.length) {
+      root.innerHTML = pending ? `<div class="card muted">No houses waiting for review.</div>` : `<div class="card muted">No approved houses yet.</div>`;
+      if (more) more.hidden = true;
+      return;
+    }
+    const visible = houses.slice(0, visibleCount);
+    root.innerHTML = visible.map((house) => listItemHtml(house, pending)).join("");
+    if (more) {
+      more.hidden = visible.length >= houses.length;
+      const remaining = Math.max(0, houses.length - visible.length);
+      more.textContent = remaining ? ("Show more houses (" + remaining + " left)") : "Show more houses";
+    }
+  }
+
   async function loadPending() {
-    const data = await api("/api/admin/houses?status=pending");
-    state.pending = data.houses || [];
-    $("pending-list").innerHTML = state.pending.map((house) => editorHtml(house, true)).join("") || `<div class="card muted">No houses waiting for review.</div>`;
-    await refreshStats();
+    try {
+      const data = await api("/api/admin/houses?status=pending&compact=1");
+      state.pending = data.houses || [];
+      state.pendingVisible = Math.max(ADMIN_PAGE_SIZE, state.pendingVisible || ADMIN_PAGE_SIZE);
+      await refreshOpenEditors();
+      renderAdminHouseList("pending");
+      await refreshStats();
+    } catch (err) {
+      $("pending-list").innerHTML = `<div class="card err">${escapeHtml(err.message || "Pending houses could not be loaded.")}</div>`;
+    }
   }
 
   async function loadHouses() {
     const q = $("house-search").value.trim();
     const status = $("house-status-filter").value;
     const params = new URLSearchParams();
+    params.set("compact", "1");
     if (q) params.set("q", q);
-    const data = await api("/api/admin/houses?" + params.toString());
-    state.houses = (data.houses || []).filter((house) => house.status !== "pending" && (!status || house.status === status));
-    $("houses-list").innerHTML = state.houses.map((house) => editorHtml(house, false)).join("") || `<div class="card muted">No approved houses yet.</div>`;
+    try {
+      const data = await api("/api/admin/houses?" + params.toString());
+      state.houses = (data.houses || []).filter((house) => house.status !== "pending" && (!status || house.status === status));
+      state.housesVisible = Math.max(ADMIN_PAGE_SIZE, state.housesVisible || ADMIN_PAGE_SIZE);
+      await refreshOpenEditors();
+      renderAdminHouseList("houses");
+    } catch (err) {
+      $("houses-list").innerHTML = `<div class="card err">${escapeHtml(err.message || "Houses could not be loaded.")}</div>`;
+    }
+  }
+
+  async function openHouseEditor(houseId) {
+    const house = await ensureAdminHouse(houseId);
+    if (!house) throw new Error("House not found.");
+    state.openEditors.add(houseId);
+    renderAdminHouseList(state.tab === "pending" ? "pending" : "houses");
+  }
+
+  async function refreshOpenEditors() {
+    const ids = [...state.openEditors];
+    for (const houseId of ids) {
+      try {
+        const data = await api("/api/admin/houses/" + houseId);
+        if (data.house) state.houseDetails[houseId] = data.house;
+      } catch (_err) {
+        state.openEditors.delete(houseId);
+        delete state.houseDetails[houseId];
+      }
+    }
   }
 
   async function downloadAdminFile(path, options, filename) {
@@ -995,10 +1139,16 @@
   }
 
   function selectedIds(group) {
+    const selected = group === "pending" ? state.selectedPending : state.selectedHouses;
+    if (selected.size) return [...selected];
     return [...document.querySelectorAll(`[data-select-group="${group}"]:checked`)].map((input) => input.getAttribute("data-select"));
   }
 
   function setSelectAll(group, checked) {
+    const houses = group === "pending" ? state.pending : state.houses;
+    const selected = group === "pending" ? state.selectedPending : state.selectedHouses;
+    selected.clear();
+    if (checked) houses.forEach((house) => selected.add(house.id));
     document.querySelectorAll(`[data-select-group="${group}"]`).forEach((input) => { input.checked = checked; });
   }
 
@@ -1346,6 +1496,7 @@
     try {
       await api("/api/admin/houses/bulk-approve", { method: "POST", body: JSON.stringify({ ids, publish: false }) });
       $("pending-select-all").checked = false;
+      state.selectedPending.clear();
       loadPending();
     } catch (err) {
       alert(err.message);
@@ -1357,6 +1508,7 @@
     try {
       await api("/api/admin/houses/bulk-approve", { method: "POST", body: JSON.stringify({ ids, publish: true }) });
       $("pending-select-all").checked = false;
+      state.selectedPending.clear();
       loadPending();
     } catch (err) {
       alert(err.message);
@@ -1368,6 +1520,7 @@
     try {
       await api("/api/admin/houses/bulk-status", { method: "POST", body: JSON.stringify({ ids, status: "public" }) });
       $("houses-select-all").checked = false;
+      state.selectedHouses.clear();
       loadHouses();
     } catch (err) {
       alert(err.message);
@@ -1482,6 +1635,7 @@
   });
 
   document.body.addEventListener("click", async (event) => {
+    const editHouse = event.target.closest("[data-edit-house]");
     const approve = event.target.closest("[data-approve]");
     const publish = event.target.closest("[data-publish]");
     const discard = event.target.closest("[data-discard]");
@@ -1500,6 +1654,10 @@
     const pdfApp = event.target.closest("[data-pdf-app]");
     const threadBtn = event.target.closest("[data-thread]");
     try {
+      if (editHouse) {
+        await openHouseEditor(editHouse.getAttribute("data-edit-house"));
+        return;
+      }
       if (approve) {
         await api("/api/admin/houses/" + approve.getAttribute("data-approve") + "/approve", { method: "POST", body: JSON.stringify({ publish: false }) });
         loadPending();
@@ -1521,7 +1679,7 @@
         await api("/api/admin/houses/" + del.getAttribute("data-delete"), { method: "DELETE" });
         loadHouses();
       }
-      if (share) openShareListing(share.getAttribute("data-share"));
+      if (share) await openShareListing(share.getAttribute("data-share"));
       if (cover) {
         const houseId = cover.getAttribute("data-cover");
         await api("/api/admin/houses/" + houseId + "/photos", { method: "PUT", body: JSON.stringify({ cover_id: cover.getAttribute("data-photo") }) });
@@ -1713,15 +1871,17 @@
     return API + "/share/" + houseId + "?site=" + encodeURIComponent(publicSiteUrl());
   }
 
-  function openShareListing(houseId) {
-    const house = [...state.houses, ...state.pending].find((item) => item.id === houseId);
+  async function openShareListing(houseId) {
+    let house = [...state.houses, ...state.pending].find((item) => item.id === houseId);
     if (!house) return;
     if (house.status !== "public") {
       alert("Publish this house before sharing it. Social previews only work for public listings.");
       return;
     }
-    const photos = house.photos || [];
-    const image = photos[0] ? photoUrl(photos[0].url) : "";
+    if (!houseCoverUrl(house) || !house.photos) {
+      try { house = await ensureAdminHouse(houseId) || house; } catch (_err) { /* share with the compact summary */ }
+    }
+    const image = houseCoverUrl(house) ? photoUrl(houseCoverUrl(house), ADMIN_THUMB_WIDTH) : "";
     const rent = house.rent_price == null ? "Rent on request" : ("$" + Number(house.rent_price).toLocaleString() + "/mo");
     $("share-preview").innerHTML = `
       ${image ? `<img src="${image}" alt="">` : `<div class="muted">No images found</div>`}
@@ -1747,8 +1907,30 @@
     window.open($("share-link").value, "_blank", "noopener");
   });
 
-  $("house-search").addEventListener("input", loadHouses);
-  $("house-status-filter").addEventListener("change", loadHouses);
+  $("house-search").addEventListener("input", () => {
+    state.housesVisible = ADMIN_PAGE_SIZE;
+    loadHouses();
+  });
+  $("house-status-filter").addEventListener("change", () => {
+    state.housesVisible = ADMIN_PAGE_SIZE;
+    loadHouses();
+  });
+  if ($("pending-more")) $("pending-more").addEventListener("click", () => {
+    state.pendingVisible += ADMIN_PAGE_SIZE;
+    renderAdminHouseList("pending");
+  });
+  if ($("houses-more")) $("houses-more").addEventListener("click", () => {
+    state.housesVisible += ADMIN_PAGE_SIZE;
+    renderAdminHouseList("houses");
+  });
+  document.body.addEventListener("change", (event) => {
+    const box = event.target.closest("[data-select]");
+    if (!box) return;
+    const group = box.getAttribute("data-select-group");
+    const selected = group === "pending" ? state.selectedPending : state.selectedHouses;
+    if (box.checked) selected.add(box.getAttribute("data-select"));
+    else selected.delete(box.getAttribute("data-select"));
+  });
   $("app-status-filter").addEventListener("change", loadApps);
   $("apps-select-all").addEventListener("change", () => {
     if ($("apps-select-all").checked) state.apps.forEach((item) => state.selectedApps.add(item.id));

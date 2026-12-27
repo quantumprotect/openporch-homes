@@ -684,7 +684,20 @@ input, select, textarea { caret-color: var(--terracotta); }
 .auth-card { width: min(480px, 100%); }
 #save-auth-modal, #saved-modal { z-index: 90; }
 #compare-rent-modal { z-index: 88; }
-.saved-item { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.saved-item { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 10px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.saved-thumb { width: 88px; height: 66px; object-fit: cover; border-radius: 10px; background: var(--bg-deep); }
+.listing-more-wrap { display: flex; justify-content: center; padding: 0 0 36px; }
+.related-homes { margin-top: 18px; }
+.related-homes h3 { margin: 0 0 10px; }
+.related-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.related-card { display: grid; gap: 4px; padding: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); text-align: left; cursor: pointer; }
+.related-card img, .related-card .placeholder { width: 100%; height: 92px; object-fit: cover; }
+.related-card span, .related-card small { padding: 0 8px; }
+.related-card small { padding-bottom: 8px; color: var(--muted); }
+@media (max-width: 720px) {
+  .related-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .saved-item { grid-template-columns: 72px minmax(0, 1fr); }
+}
 .auth-body { padding: 16px; display: grid; gap: 14px; }
 .auth-tabs { display: flex; gap: 8px; }
 .auth-form { display: grid; gap: 12px; }

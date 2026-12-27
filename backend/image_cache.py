@@ -10,6 +10,11 @@ LOG = logging.getLogger("openporch")
 
 MAX_IMAGE_EDGE = 1920
 JPEG_QUALITY = 82
+THUMB_MIN_WIDTH = 80
+THUMB_MAX_WIDTH = 1600
+THUMB_DEFAULT_WIDTH = 600
+THUMB_WEBP_QUALITY = 72
+THUMB_JPEG_QUALITY = 74
 LOCAL_UPLOAD_PREFIXES = ("/api/uploads/", "/uploads/")
 IMAGE_MIME_EXT = {
     "image/jpeg": ".jpg",
@@ -135,6 +140,92 @@ def optimize_image_bytes(data, mime=""):
 def cache_filename(digest, ext):
     safe_ext = ext if ext in {".jpg", ".png", ".webp", ".gif"} else ".jpg"
     return f"{digest[:40]}{safe_ext}"
+
+
+def parse_thumb_width(value):
+    try:
+        width = int(str(value or "").strip())
+    except (TypeError, ValueError):
+        return None
+    if width <= 0:
+        return None
+    return max(THUMB_MIN_WIDTH, min(THUMB_MAX_WIDTH, width))
+
+
+def thumb_dirname():
+    return "thumbs"
+
+
+def thumb_filename(original_name, width, ext):
+    stem = Path(original_name).stem
+    safe_ext = ext if ext in {".jpg", ".webp"} else ".jpg"
+    return f"{stem}_w{int(width)}{safe_ext}"
+
+
+def make_thumbnail_bytes(data, width):
+    try:
+        from PIL import Image as PILImage
+        from PIL import ImageOps
+    except ImportError:
+        return None, None, None
+    try:
+        with PILImage.open(io.BytesIO(data)) as image:
+            image = ImageOps.exif_transpose(image) or image
+            src_w, src_h = image.size
+            if src_w <= 0 or src_h <= 0:
+                return None, None, None
+            if src_w <= width:
+                return None, None, None
+            target_h = max(1, round(src_h * (width / float(src_w))))
+            image = image.resize((width, target_h), PILImage.Resampling.LANCZOS)
+            output = io.BytesIO()
+            if image.mode not in {"RGB", "L"}:
+                image = image.convert("RGB")
+            try:
+                image.save(output, format="WEBP", quality=THUMB_WEBP_QUALITY, method=4)
+                payload = output.getvalue()
+                if payload:
+                    return payload, "image/webp", ".webp"
+            except Exception:
+                output = io.BytesIO()
+            image.save(output, format="JPEG", quality=THUMB_JPEG_QUALITY, optimize=True)
+            payload = output.getvalue()
+            if payload:
+                return payload, "image/jpeg", ".jpg"
+    except Exception:
+        LOG.info("thumbnail generation skipped")
+    return None, None, None
+
+
+def ensure_thumbnail(upload_dir, filename, width):
+    source = Path(upload_dir) / filename
+    if not source.is_file():
+        return None, None
+    parsed_width = parse_thumb_width(width)
+    if not parsed_width:
+        return source, None
+    try:
+        data = source.read_bytes()
+    except OSError:
+        return source, None
+    thumb_dir = Path(upload_dir) / thumb_dirname()
+    for ext, mime in ((".webp", "image/webp"), (".jpg", "image/jpeg")):
+        cached = thumb_dir / thumb_filename(filename, parsed_width, ext)
+        if cached.is_file() and cached.stat().st_size > 0:
+            return cached, mime
+    payload, mime, ext = make_thumbnail_bytes(data, parsed_width)
+    if not payload or not mime or not ext:
+        return source, None
+    try:
+        thumb_dir.mkdir(parents=True, exist_ok=True)
+        dest = thumb_dir / thumb_filename(filename, parsed_width, ext)
+        tmp = dest.with_suffix(dest.suffix + ".tmp")
+        tmp.write_bytes(payload)
+        tmp.replace(dest)
+        return dest, mime
+    except OSError:
+        LOG.info("thumbnail cache write skipped")
+        return source, None
 
 
 def write_cached_bytes(upload_dir, data, mime, ext):
