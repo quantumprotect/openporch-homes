@@ -193,67 +193,16 @@
       <div class="wrap hero-inner">
         <h1 data-setting="hero_headline">Find a Florida or California rental that feels like home.</h1>
         <p data-setting="hero_subcopy">Browse available homes, save favorites, apply online, and chat with an agent.</p>
-        <form class="search-panel" id="search-form">
-          <label>Search
-            <input id="q" name="q" type="search" placeholder="Search Florida or California city, ZIP, or address..." autocomplete="off">
+        <form class="hero-search" id="search-form" role="search" autocomplete="off">
+          <label class="hero-search-field" for="q">
+            <span class="sr-only">Search by city, neighborhood, ZIP, or address</span>
+            <input id="q" name="q" type="search" placeholder="City, neighborhood, ZIP, or address" autocomplete="off" enterkeyhint="search" aria-autocomplete="list" aria-controls="hero-suggest" aria-expanded="false">
+            <button class="hero-search-clear" type="button" id="q-clear" hidden aria-label="Clear search">Clear</button>
           </label>
-          <label>State
-            <select id="state" name="state">
-              <option value="">All States</option>
-              <option value="FL">Florida</option>
-              <option value="CA">California</option>
-            </select>
-          </label>
-          <label>Area
-            <select id="area" name="area">
-              <option value="">All areas</option>
-            </select>
-          </label>
-          <label>Min rent
-            <input id="min_rent" name="min_rent" type="number" min="0" placeholder="Any">
-          </label>
-          <label>Max rent
-            <input id="max_rent" name="max_rent" type="number" min="0" placeholder="Any">
-          </label>
-          <label>Beds
-            <select id="beds" name="beds">
-              <option value="">Any</option>
-              <option value="1">1+</option>
-              <option value="2">2+</option>
-              <option value="3">3+</option>
-              <option value="4">4+</option>
-            </select>
-          </label>
-          <label>Baths
-            <select id="baths" name="baths">
-              <option value="">Any</option>
-              <option value="1">1+</option>
-              <option value="2">2+</option>
-              <option value="3">3+</option>
-            </select>
-          </label>
-          <label>Home type
-            <select id="property_type" name="property_type">
-              <option value="">Any</option>
-              <option>Apartment</option>
-              <option>House</option>
-              <option>Condo</option>
-              <option>Townhome</option>
-              <option>Studio</option>
-            </select>
-          </label>
-          <label>Sort
-            <select id="sort" name="sort">
-              <option value="newest">Newest</option>
-              <option value="rent_asc">Rent: low to high</option>
-              <option value="rent_desc">Rent: high to low</option>
-              <option value="beds">Most beds</option>
-            </select>
-          </label>
-          <button class="btn btn-primary" type="submit">Search homes</button>
+          <button class="btn btn-primary" type="submit">Search</button>
+          <div class="hero-suggest" id="hero-suggest" hidden role="listbox" aria-label="Search suggestions"></div>
         </form>
-        <div class="hero-states" id="hero-state-chips" aria-label="State filters"></div>
-        <div class="hero-areas" id="hero-area-chips" aria-label="Florida and California area filters"></div>
+        <div class="hero-states" id="hero-state-chips" role="group" aria-label="Filter by state"></div>
       </div>
     </section>
 
@@ -334,10 +283,24 @@
           <h2>Available homes</h2>
           <div class="count" id="result-count">Loading listings…</div>
         </div>
+      </div>
+      <div class="listing-filters">
+        <label class="listing-select">
+          <span>State</span>
+          <select id="state" name="state">
+            <option value="">All States</option>
+            <option value="FL">Florida</option>
+            <option value="CA">California</option>
+          </select>
+        </label>
+        <label class="listing-select">
+          <span>Area</span>
+          <select id="area" name="area">
+            <option value="">All areas</option>
+          </select>
+        </label>
         <button class="btn btn-secondary filter-open" type="button" id="filter-open">Filters</button>
       </div>
-      <div class="chips" id="state-filters" aria-label="Filter by state"></div>
-      <div class="chips" id="area-filters" aria-label="Filter by Florida or California area"></div>
       <div class="chips" id="quick-filters">
         <button class="chip" type="button" data-filter="pet" aria-pressed="false">Pet-friendly</button>
         <button class="chip" type="button" data-filter="tour" aria-pressed="false">Tour available</button>
