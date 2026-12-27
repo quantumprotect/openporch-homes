@@ -118,7 +118,15 @@
         </div>
         <div class="card prompt-builder" id="prompt-card">
           <h3>Copyable Prompt Builder</h3>
-          <p class="lead">Paste a Florida or California address, or add more addresses. The complete Florida and California Rental Report prompt updates live with numbered addresses, ready to copy into any AI. The prompt asks each lookup to take property details, photos, and the 3D tour link only from the matching amh.com listing, use that listing’s rent as the official rent, and record Zillow, Redfin, Rent.com, Apartments.com, Realtor.com, Trulia, and similar sites only for Compare Rent. Renter-facing text must never name the listing source.</p>
+          <p class="lead" id="prompt-lead">Choose Florida or California, then paste one or more addresses. The prompt updates live and stays labeled for the selected state. Incoming Push instructions can be added for either state.</p>
+          <label class="field"><span>Prompt state</span>
+            <select id="prompt-state">
+              <option value="auto">Auto-detect from addresses</option>
+              <option value="FL">Florida — AMH Homes</option>
+              <option value="CA">California — Standard / Previous version</option>
+            </select>
+          </label>
+          <p class="muted" id="prompt-state-label">California — Standard / Previous version</p>
           <div id="prompt-address-list">
             <div class="prompt-address-row">
               <label class="field"><span>Address 1</span><input class="prompt-address" type="text" placeholder="1200 Brickell Ave, Miami, FL" autocomplete="street-address"></label>

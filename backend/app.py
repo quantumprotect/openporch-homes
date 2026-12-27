@@ -56,7 +56,8 @@ from rental_report import (
     extract_tour_urls_from_mapping,
     house_info_prompt as build_house_info_prompt,
     is_amh_brand_text,
-    load_prompt_template,
+    load_prompt_templates,
+    prompt_state_for_addresses,
     looks_like_rental_report,
     parse_json_houses,
     parse_rent_comparisons,
@@ -2059,10 +2060,10 @@ def create_app(test_config=None):
         raise RuntimeError("All configured Gemini API keys reached their quota limit.")
 
     def lookup_prompt(address):
-        return house_info_prompt([address])
+        return house_info_prompt([address], resolve_house_state("", address))
 
-    def house_info_prompt(addresses):
-        return build_house_info_prompt(addresses)
+    def house_info_prompt(addresses, state=""):
+        return build_house_info_prompt(addresses, state)
 
     def parse_lookup_output(text, address):
         if looks_like_rental_report(text):
@@ -3215,13 +3216,18 @@ def create_app(test_config=None):
     def admin_ai_prompt():
         raw = as_text(request.args.get("addresses") or request.args.get("address"))
         addresses = [line.strip() for line in raw.replace(",", "\n").splitlines() if line.strip()]
-        template = load_prompt_template().strip()
+        requested_state = as_text(request.args.get("state"))
+        prompt_state = prompt_state_for_addresses(addresses, requested_state)
+        templates = load_prompt_templates()
+        template = templates[prompt_state]
         if not addresses:
             return jsonify(
                 {
                     "ok": True,
                     "mode": "template",
                     "addresses": [],
+                    "state": prompt_state,
+                    "templates": templates,
                     "template": template,
                     "prompt": template,
                 }
@@ -3231,8 +3237,10 @@ def create_app(test_config=None):
                 "ok": True,
                 "mode": "multiple" if len(addresses) > 1 else "single",
                 "addresses": addresses,
+                "state": prompt_state,
+                "templates": templates,
                 "template": template,
-                "prompt": house_info_prompt(addresses),
+                "prompt": house_info_prompt(addresses, prompt_state),
             }
         )
 
@@ -3248,13 +3256,20 @@ def create_app(test_config=None):
         addresses = [as_text(item) for item in addresses if as_text(item)]
         if not addresses:
             return json_error("Provide one or more addresses.")
-        prompt = house_info_prompt(addresses)
-        LOG.info("generated house-info prompt addresses=%s chars=%s", len(addresses), len(prompt))
+        prompt_state = prompt_state_for_addresses(addresses, payload.get("state"))
+        prompt = house_info_prompt(addresses, prompt_state)
+        LOG.info(
+            "generated house-info prompt addresses=%s state=%s chars=%s",
+            len(addresses),
+            prompt_state,
+            len(prompt),
+        )
         return jsonify(
             {
                 "ok": True,
                 "mode": "multiple" if len(addresses) > 1 else "single",
                 "addresses": addresses,
+                "state": prompt_state,
                 "prompt": prompt,
             }
         )

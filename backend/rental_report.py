@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 LOG = logging.getLogger("openporch.rental_report")
 
 PROMPT_PATH = Path(__file__).resolve().parent / "california_rental_report_prompt.txt"
+FLORIDA_PROMPT_PATH = Path(__file__).resolve().parent / "florida_amh_rental_report_prompt.txt"
 BEGIN_MARK = "===BEGIN_CALIFORNIA_RENTAL_REPORT==="
 END_MARK = "===END_CALIFORNIA_RENTAL_REPORT==="
 ADDRESSES_RE = re.compile(
@@ -231,8 +232,40 @@ class ReportParseError(ValueError):
         self.diagnostics = diagnostics or {}
 
 
-def load_prompt_template():
-    return PROMPT_PATH.read_text(encoding="utf-8").strip() + "\n"
+def normalize_prompt_state(value):
+    code = normalize_state_code(value)
+    if code in {"CA", "FL"}:
+        return code
+    lowered = str(value or "").strip().lower()
+    if lowered in {"auto", "detect", ""}:
+        return ""
+    return ""
+
+
+def prompt_state_for_addresses(addresses, explicit=""):
+    requested = normalize_prompt_state(explicit)
+    if requested:
+        return requested
+    found = []
+    for address in addresses or []:
+        state = infer_state_from_text(address) or state_from_zip(extract_zip_code(address))
+        if state in {"CA", "FL"} and state not in found:
+            found.append(state)
+    if len(found) == 1:
+        return found[0]
+    return "CA"
+
+
+def load_prompt_template(state="CA"):
+    path = FLORIDA_PROMPT_PATH if normalize_prompt_state(state) == "FL" else PROMPT_PATH
+    return path.read_text(encoding="utf-8").strip() + "\n"
+
+
+def load_prompt_templates():
+    return {
+        "CA": load_prompt_template("CA").strip(),
+        "FL": load_prompt_template("FL").strip(),
+    }
 
 
 def normalize_state_code(value):
@@ -297,13 +330,18 @@ def resolve_house_state(explicit="", *address_parts, zip_code=""):
     return "CA"
 
 
-def house_info_prompt(addresses):
+def house_info_prompt(addresses, state=""):
     cleaned = [str(item).strip() for item in addresses if str(item).strip()]
+    prompt_state = prompt_state_for_addresses(cleaned, state)
     if not cleaned:
-        cleaned = ["<Paste Florida or California Address 1 here>"]
+        cleaned = [
+            "<Paste Florida Address 1 here>"
+            if prompt_state == "FL"
+            else "<Paste California Address 1 here>"
+        ]
     lines = [f"{index}. {address}" for index, address in enumerate(cleaned, start=1)]
     block = "[ADDRESSES_START]\n" + "\n".join(lines) + "\n[ADDRESSES_END]"
-    template = load_prompt_template()
+    template = load_prompt_template(prompt_state)
     start = template.rfind("[ADDRESSES_START]")
     end = template.rfind("[ADDRESSES_END]")
     if start >= 0 and end > start and template[start:end].count("\n") >= 1:

@@ -16,34 +16,28 @@ CRITICAL OUTPUT & DELIVERY RULES (READ CAREFULLY)
    - Never fabricate, guess, or extrapolate data or URLs. If a verified value cannot be found, write `N/A`. If a media/link field has no verified URL, write `NONE`.
    - Use direct, raw `https://` URLs only. Do not shorten URLs.
    - ACCURATE IMAGE URLS ARE A TOP PRIORITY: Obtain accurate, verified, direct, working image URLs for THIS exact property. Never invent, guess, truncate, rewrite, or fabricate image URLs. If a verified working image URL cannot be confirmed, omit it.
-   - SINGLE-SOURCE PHOTOS ONLY: ALL image URLs for a house MUST come from ONE single source only: the matching amh.com listing page and its image CDN (typically `https://cdn.amh.com/...`). Never mix photo links from Zillow, Redfin, Rent.com, or any other website. PRIMARY_IMAGE_URL and every URL in ALL_IMAGE_URLS must belong to that same AMH listing.
-   - 3D TOUR LINK (required): Open the AMH listing page and copy the verified 3D tour / virtual tour / Matterport / InsideMaps / 3D walkthrough URL into VIRTUAL_TOUR_3D_URLS. Also treat labels such as `3D Tour Link:`, `3D Tour URL:`, `3D Tour:`, `Virtual Tour:`, `Virtual Tour Link:`, `Virtual Tour URL:`, and `Matterport:` as the same tour field. If the listing page has no verified tour URL, write `NONE`.
-   - OTHER_SITE_RENT_PRICES must list the monthly rent actually shown on each OTHER public rental website you checked. Use `Source: $X/mo` entries separated by ` | `. If a source listing URL is verified, append it after the price on that same entry. Example: `Zillow: $3,450/mo | Redfin: $3,500/mo | Apartments.com: $3,400/mo`. Structured `SOURCE :: PRICE :: URL` entries are also valid. If no other rental website listed a rent for this address, write `NONE`.
-   - OFFICIAL MONTHLY RENT: MONTHLY_RENT_USD must be the listed monthly rent from the matching amh.com listing page for that address. Do not use Zillow, Redfin, Rent.com, or any other website as the official rent. Do not automatically choose the lowest amount found across sources. Still list every other rental website's price and source name on OTHER_SITE_RENT_PRICES. If no official monthly rent can be determined from the AMH listing, write `N/A`.
-3. NEVER MENTION OR COMPARE THE LISTING SOURCE (UNMISTAKABLE RULE):
-   - NEVER mention "AMH", "AMH Homes", "American Homes 4 Rent", "AH4R", or "amh.com" anywhere in the title, summary, description, highlights, notes, or any renter-facing text, including LISTING_DESCRIPTION_CLEAN, RED_FLAGS_OR_VERIFY_ITEMS, MOVE_IN_SPECIALS, PROPERTY_MANAGER_OR_BROKERAGE, LISTING_CONTACT_EMAIL_OR_URL, and any other narrative field a renter could see.
-   - NEVER include AMH Homes, AMH, American Homes 4 Rent, or amh.com in OTHER_SITE_RENT_PRICES, official_rent_source, or any price comparison list.
-   - NEVER compare OpenPorch's price against AMH. Other-site rent prices are only for Zillow, Redfin, Rent.com, Apartments.com, Realtor.com, Trulia, and similar public rental platforms.
-   - PRIMARY_LISTING_URL may contain the amh.com listing URL because the parser needs it, but renter-facing prose must stay brand-neutral.
-4. BULK ADDRESS HANDLING:
+   - SINGLE-SOURCE PHOTOS ONLY: ALL image URLs for a house MUST come from ONE single source only. Prefer Zillow first, then Redfin, then Rent.com. If none of Zillow, Redfin, or Rent.com has the listing, use one other top real estate website such as Realtor.com, Apartments.com, Trulia, or Homes.com. Never mix photo links from different websites for the same home. PRIMARY_IMAGE_URL and every URL in ALL_IMAGE_URLS must belong to that same chosen source.
+   - OTHER_SITE_RENT_PRICES must list the monthly rent actually shown on each rental website you checked. Use `Source: $X/mo` entries separated by ` | `. If a source listing URL is verified, append it after the price on that same entry. Example: `Zillow: $3,450/mo | Redfin: $3,500/mo | Apartments.com: $3,400/mo`. Structured `SOURCE :: PRICE :: URL` entries are also valid. If no other rental website listed a rent for this address, write `NONE`.
+   - OFFICIAL MONTHLY RENT: MONTHLY_RENT_USD must be the official rent price you determine for that address. Typically this is Zillow's listed monthly rent, or Redfin's or Rent.com's listed rent when those are the primary listing, or the primary/top real estate website's listed rent when those top sources have no listing. Do not automatically choose the lowest amount found across sources. Still list every other rental website's price and source name on OTHER_SITE_RENT_PRICES. If no official monthly rent can be determined, write `N/A`.
+3. BULK ADDRESS HANDLING:
    - Process EVERY address provided between `[ADDRESSES_START]` and `[ADDRESSES_END]`, in the exact order given.
    - Create one complete `---PROPERTY_START [N]---` ... `---PROPERTY_END [N]---` block per address, incrementing `N` starting at `1`.
    - Set `TOTAL_PROPERTIES` in the header to the exact count of addresses processed.
    - Set STATE on each property from that address. Use Florida for FL addresses and California for CA addresses. Never default a Florida address to California.
 
 FLORIDA AND CALIFORNIA SOURCE ROUTING GUIDE (WHERE TO GET WHAT)
-Use the following websites to verify each category.
-
-1. Active Rental Listing, Rent, Deposit, Lease Terms, Pet Policy, Photos & Virtual Tours — AMH HOMES ONLY:
-   - Source ALL property details, description, beds/baths/sqft, availability, pet/lease details, deposit, fees, property photos, and the 3D tour link ONLY from amh.com (AMH Homes).
-   - AMH listing pages look like `https://www.amh.com/p/<state>/<city>/<slug>`. Sample URL: `https://www.amh.com/p/fl/bradenton/10023-reagan-dairy-trail-bradenton-fl-34212--fl14840`.
-   - Search amh.com for the exact street address. Open the matching listing page. Copy beds, baths, square footage, rent, deposit, availability date, pet policy, lease terms, amenities, description facts, photo URLs, and the 3D tour / virtual tour URL from THAT page only.
-   - PHOTO SOURCE RULE (required): Collect the full verified photo gallery from the AMH listing only. AMH photos are typically served from `https://cdn.amh.com/...`. Prefer the original/full-size image URL when the page offers several sizes. Do not combine photos from different websites for the same house.
-   - 3D TOUR RULE (required): Copy the listing's virtual tour URL (InsideMaps, Matterport, or other 3D walkthrough) into VIRTUAL_TOUR_3D_URLS. The sample listing above exposes a walkthrough URL on the AMH property page; always look for that field.
-   - OTHER-SITE RENT PRICES (required, comparison only): After capturing the AMH listing, look up the SAME address's listed rent prices on other public rental platforms strictly for rent price comparison: Zillow (zillow.com), Redfin (redfin.com), Rent.com (rent.com), Apartments.com (apartments.com), Realtor.com (realtor.com), Trulia (trulia.com), and similar sites such as Homes.com, HotPads, or Zumper when they show a rent. Record the listed monthly rent found on THAT website, the website name, and the source listing URL when verified. Do not collapse different websites into one rent. Put the collected entries on the OTHER_SITE_RENT_PRICES line. If a checked website has no listing or no rent, omit that website rather than inventing a price. Do NOT put AMH on this line.
-   - OFFICIAL RENT PRICE: Set MONTHLY_RENT_USD to the listed monthly rent on the AMH listing page. Keep every individual other-site price on OTHER_SITE_RENT_PRICES even when those amounts differ from MONTHLY_RENT_USD.
-   - LEASE TERM DEFAULT: If the lease term is not listed on the AMH listing, set LEASE_DURATION_OPTIONS to `1 year`.
-   - Do NOT use Zillow, Redfin, Rent.com, Realtor.com, Apartments.com, or Trulia for property details, photos, or the 3D tour. Those sites are for rent-price comparison only.
+Use the following websites to verify each category. Cross-check at least two listing sources when possible:
+1. Active Rental Listing, Rent, Deposit, Lease Terms, Pet Policy, Photos & Virtual Tours:
+   - Zillow (zillow.com) — primary rental listing, Rent Zestimate, Zillow 3D Home tours, photo URLs. Check Zillow FIRST for photos.
+   - Redfin (redfin.com) — property specs, sale/rental history, tax history, Matterport/3D tours, photo URLs. Check Redfin SECOND for photos if Zillow has no usable listing photos.
+   - Rent.com (rent.com) — rental listing details, fees, and photo URLs. Check Rent.com THIRD for photos if neither Zillow nor Redfin has usable listing photos.
+   - Realtor.com (realtor.com), Apartments.com (apartments.com), Trulia (trulia.com), Homes.com (homes.com) — use ONE of these for photos only if none of Zillow, Redfin, or Rent.com has the listing.
+   - HotPads (hotpads.com), Zumper (zumper.com), Craigslist (craigslist.org) — rental-specific terms, fees, pet rules, utilities, property manager contact, virtual tours
+   - Property management company website (when named on a listing) — authoritative lease terms, application fees, income/credit requirements, direct virtual tour links
+   - PHOTO SOURCE RULE (required): Collect the full verified photo gallery from the single chosen source only. Prefer Zillow, then Redfin, then Rent.com, then one other top real estate website. Do not combine photos from different websites for the same house.
+   - OTHER-SITE RENT PRICES (required): For EVERY rental website you actually check for this address, record the listed monthly rent found on THAT website, the website name, and the source listing URL when verified. Do not collapse different websites into one rent. Put the collected entries on the OTHER_SITE_RENT_PRICES line. If a checked website has no listing or no rent, omit that website rather than inventing a price.
+   - OFFICIAL RENT PRICE: After checking those websites, set MONTHLY_RENT_USD to the official rent price you determine — typically Zillow's listed rent, or Redfin's or Rent.com's listed rent, or the primary/top real estate website's listed rent. Keep every individual source price on OTHER_SITE_RENT_PRICES even when those amounts differ from MONTHLY_RENT_USD.
+   - LEASE TERM DEFAULT: If the lease term is not listed on the source, set LEASE_DURATION_OPTIONS to `1 year`.
 2. Florida and California Legal, Rent Control & Ownership:
    - County Assessor / Property Appraiser portal for the property's Florida or California county — APN or parcel ID, official owner of record, year built, lot/building square footage, property class
    - California properties: California Tenant Protection Act (AB 1482) rules + city housing department (e.g., LAHD for Los Angeles, SFRB for San Francisco, Oakland RAP, Berkeley Rent Board, Santa Monica Rent Control) — local rent control & AB 1482 applicability
@@ -73,15 +67,15 @@ INPUT_ADDRESS: <exact address provided by user>
 NORMALIZED_ADDRESS: <Street, Unit, City, ST ZIP>
 COUNTY: <Florida or California county name or N/A>
 LISTING_STATUS: <Active Rental | Recently Rented | Off-Market | For Sale | Pending | N/A>
-PRIMARY_LISTING_URL: <direct https AMH listing URL or NONE>
+PRIMARY_LISTING_URL: <direct https URL or NONE>
 SECONDARY_LISTING_URLS: <URL1 | URL2 or NONE>
 DATA_VERIFICATION_DATE: <YYYY-MM-DD>
 SOURCES_USED: <Source1 | Source2 | Source3>
 
 [SECTION_02_PRICING_AND_LEASE_TERMS]
-MONTHLY_RENT_USD: <listed monthly rent from the AMH listing page, e.g. $3,450, or N/A>
+MONTHLY_RENT_USD: <official monthly rent, typically Zillow, Redfin, Rent.com, or the primary/top real estate website, e.g. $3,450, or N/A>
 OTHER_SITE_RENT_PRICES: <Zillow: $3,450/mo | Redfin: $3,500/mo | Apartments.com: $3,400/mo or SOURCE :: PRICE :: URL entries, or NONE>
-ESTIMATED_RENT_USD: <estimate if off-market or alongside asking rent, or N/A>
+ESTIMATED_RENT_USD: <Zestimate/Redfin/RentCast estimate if off-market or alongside asking rent, or N/A>
 SECURITY_DEPOSIT_USD: <amount or N/A>
 APPLICATION_FEE_USD: <amount per adult or N/A>
 LEASE_DURATION_OPTIONS: <e.g., 1 year | 12 months | Month-to-month. If the lease term is not listed on the source, write 1 year>
@@ -134,10 +128,10 @@ PET_RENT_MONTHLY_USD: <amount or N/A>
 PET_RESTRICTIONS: <weight/breed/count limits or N/A>
 
 [SECTION_07_MEDIA_AND_VIRTUAL_TOURS]
-PRIMARY_IMAGE_URL: <direct verified https image URL from the AMH listing / cdn.amh.com, or NONE>
-ALL_IMAGE_URLS: <every verified direct https image URL from that SAME AMH listing only, e.g. URL1 | URL2 | URL3 | ... or NONE>
+PRIMARY_IMAGE_URL: <direct verified https image URL from the single chosen photo source, preferably Zillow then Redfin then Rent.com, or NONE>
+ALL_IMAGE_URLS: <every verified direct https image URL from that SAME single source only, e.g. URL1 | URL2 | URL3 | ... or NONE>
 FLOOR_PLAN_URLS: <URL1 | URL2 or NONE>
-VIRTUAL_TOUR_3D_URLS: <3D Tour Link / Virtual Tour URL / Matterport / InsideMaps / 3D walkthrough URL from the AMH listing, or NONE>
+VIRTUAL_TOUR_3D_URLS: <Matterport / Zillow 3D / Tour URL1 | URL2 or NONE>
 VIDEO_TOUR_URLS: <YouTube / Vimeo / Listing Video URL1 | URL2 or NONE>
 STREET_VIEW_URL: <Google Maps Street View or Maps URL for the address or NONE>
 
@@ -160,15 +154,15 @@ EARTHQUAKE_AND_LIQUEFACTION_RISK: <CGS fault/liquefaction/landslide status or N/
 CLIMATE_RISK_SCORES: <Flood X/10 | Fire X/10 | Heat X/10 | Air X/10 or N/A>
 
 [SECTION_10_OWNERSHIP_AND_MANAGEMENT]
-PROPERTY_MANAGER_OR_BROKERAGE: <company/person name or N/A. Never write AMH, AMH Homes, or American Homes 4 Rent>
+PROPERTY_MANAGER_OR_BROKERAGE: <company/person name or N/A>
 LISTING_CONTACT_PHONE: <phone number or N/A>
-LISTING_CONTACT_EMAIL_OR_URL: <email or inquiry URL or N/A. Never write amh.com>
+LISTING_CONTACT_EMAIL_OR_URL: <email or inquiry URL or N/A>
 ASSESSOR_OWNER_OF_RECORD: <public assessor owner name or N/A>
 ASSESSOR_PARCEL_NUMBER_APN: <APN or N/A>
 RENTAL_AND_PRICE_HISTORY: <YYYY-MM-DD Event Price | YYYY-MM-DD Event Price or N/A>
 
 [SECTION_11_SUMMARY_AND_RENTER_NOTES]
-LISTING_DESCRIPTION_CLEAN: <Single-line concise summary of the property and key highlights with no line breaks. Never mention AMH, AMH Homes, American Homes 4 Rent, or amh.com>
+LISTING_DESCRIPTION_CLEAN: <Single-line concise summary of the property and key highlights with no line breaks>
 RED_FLAGS_OR_VERIFY_ITEMS: <e.g., No central AC | High wildfire zone | Hurricane evacuation zone | Off-market estimate only | Deposit exceeds CA AB 12 cap | NONE>
 ---PROPERTY_END [1]---
 
