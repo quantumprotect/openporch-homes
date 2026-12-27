@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import socket
 import sqlite3
 import tempfile
 import unittest
@@ -13,7 +14,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import create_app, parse_json_payload, sniff_image
-from rental_report import select_single_source_image_urls
+from rental_report import (
+    parse_rent_comparisons,
+    parse_rental_report,
+    sanitize_renter_facing_text,
+    select_single_source_image_urls,
+)
 from price_review import (
     apply_auto_price_review,
     auto_price_review_amounts,
@@ -66,9 +72,15 @@ def gemini_body(listing):
     }
 
 
+def _public_getaddrinfo(host, port, *args, **kwargs):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", port or 0))]
+
+
 class PacificCrestTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self._dns = patch("push_ingest.socket.getaddrinfo", side_effect=_public_getaddrinfo)
+        self._dns.start()
         root = Path(self.tmp.name)
         self.app = create_app(
             {
@@ -87,6 +99,7 @@ class PacificCrestTests(unittest.TestCase):
         self.client = self.app.test_client()
 
     def tearDown(self):
+        self._dns.stop()
         self.tmp.cleanup()
 
     def login(self):
@@ -780,18 +793,23 @@ class PacificCrestTests(unittest.TestCase):
         )
         self.assertEqual(single.status_code, 200)
         self.assertEqual(single.get_json()["mode"], "single")
+        self.assertEqual(single.get_json()["state"], "CA")
         self.assertIn("100 Main St, Sacramento, CA", single.get_json()["prompt"])
         template = self.client.get("/api/admin/ai-prompt", headers=self.auth(token))
         self.assertEqual(template.status_code, 200)
         self.assertEqual(template.get_json()["mode"], "template")
+        self.assertEqual(template.get_json()["state"], "CA")
         self.assertIn("[ADDRESSES_START]", template.get_json()["template"])
         self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", template.get_json()["prompt"])
+        self.assertIn("typically Zillow", template.get_json()["templates"]["CA"])
+        self.assertIn("amh.com", template.get_json()["templates"]["FL"].lower())
         multi = self.client.post(
             "/api/admin/ai-prompt",
             headers=self.auth(token),
             json={"addresses": ["10 First St, Oakland, CA", "20 Second St, Berkeley, CA"]},
         )
         self.assertEqual(multi.get_json()["mode"], "multiple")
+        self.assertEqual(multi.get_json()["state"], "CA")
         prompt = multi.get_json()["prompt"]
         self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", prompt)
         self.assertIn("[ADDRESSES_START]", prompt)
@@ -802,6 +820,8 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("Zillow", prompt)
         self.assertIn("official rent price", prompt.lower())
         self.assertIn("typically zillow", prompt.lower())
+        self.assertNotIn("amh.com", prompt.lower())
+        self.assertNotIn("AMH Homes", prompt)
         self.assertIn("2445-E-Copper-Ave-Fresno-CA-93730.txt", prompt)
         self.assertIn("named from the property address", prompt.lower())
         self.assertNotIn("lowest verified monthly rent", prompt.lower())
@@ -1108,7 +1128,10 @@ class PacificCrestTests(unittest.TestCase):
             if "generativelanguage.googleapis.com" in url:
                 body = json.loads(req.data.decode("utf-8"))
                 self.assertGreaterEqual(body["generationConfig"]["maxOutputTokens"], 8192)
-                self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", body["contents"][0]["parts"][0]["text"])
+                lookup_prompt = body["contents"][0]["parts"][0]["text"]
+                self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", lookup_prompt)
+                self.assertIn("typically Zillow", lookup_prompt)
+                self.assertNotIn("amh.com", lookup_prompt.lower())
                 return FakeResponse(
                     {
                         "candidates": [
@@ -3017,8 +3040,9 @@ class PacificCrestTests(unittest.TestCase):
 
     def test_prompt_asks_for_official_rent_not_lowest_source(self):
         token = self.login()
-        template = self.client.get("/api/admin/ai-prompt", headers=self.auth(token)).get_json()
-        prompt = (template.get("template") or template.get("prompt") or "").lower()
+        california = self.client.get("/api/admin/ai-prompt?state=CA", headers=self.auth(token)).get_json()
+        prompt = (california.get("template") or california.get("prompt") or "").lower()
+        self.assertEqual(california.get("state"), "CA")
         self.assertIn("official rent price", prompt)
         self.assertIn("typically this is zillow", prompt)
         self.assertIn("redfin", prompt)
@@ -3033,12 +3057,41 @@ class PacificCrestTests(unittest.TestCase):
         self.assertIn("single-source photos only", prompt)
         self.assertIn("prefer zillow first, then redfin, then rent.com", prompt)
         self.assertIn("never mix photo links from different websites", prompt)
+        self.assertNotIn("amh.com", prompt)
         self.assertIn("if the lease term is not listed on the source", prompt)
         self.assertIn("1 year", prompt)
         self.assertIn("2445-e-copper-ave-fresno-ca-93730.txt", prompt)
         self.assertIn("named from the property address", prompt)
         self.assertIn("primary (first) property address", prompt)
         self.assertNotIn("save the exact output below as `california_rental_report.txt`", prompt)
+
+        florida = self.client.get("/api/admin/ai-prompt?state=FL", headers=self.auth(token)).get_json()
+        florida_prompt = (florida.get("template") or florida.get("prompt") or "").lower()
+        self.assertEqual(florida.get("state"), "FL")
+        self.assertIn("florida amh homes template", florida_prompt)
+        self.assertIn("amh.com", florida_prompt)
+        self.assertIn("amh homes", florida_prompt)
+        self.assertIn("strictly for rent price comparison", florida_prompt)
+        self.assertIn("never mention", florida_prompt)
+        self.assertIn("american homes 4 rent", florida_prompt)
+        self.assertIn("never include amh homes", florida_prompt)
+        self.assertIn("3d tour link", florida_prompt)
+        self.assertIn("virtual tour url", florida_prompt)
+        self.assertIn("https://www.amh.com/p/<state>/<city>/<slug>", florida_prompt)
+        self.assertIn("https://www.amh.com/p/fl/bradenton/10023-reagan-dairy-trail-bradenton-fl-34212--fl14840", florida_prompt)
+        self.assertIn("cdn.amh.com", florida_prompt)
+        self.assertNotIn("prefer zillow first, then redfin, then rent.com", florida_prompt)
+        self.assertIn("never mix photo links from zillow, redfin, rent.com, or any other website", florida_prompt)
+        self.assertIn("2445-e-copper-ave-fresno-ca-93730.txt", florida_prompt)
+
+        florida_lookup = self.client.post(
+            "/api/admin/ai-prompt",
+            headers=self.auth(token),
+            json={"address": "10023 Reagan Dairy Trail, Bradenton, FL"},
+        ).get_json()
+        self.assertEqual(florida_lookup.get("state"), "FL")
+        self.assertIn("amh.com", florida_lookup["prompt"].lower())
+        self.assertIn("10023 Reagan Dairy Trail, Bradenton, FL", florida_lookup["prompt"])
 
     def test_auto_price_review_floor_settings_and_fallback(self):
         token = self.login()
@@ -3273,7 +3326,22 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(floored.get_json()["house"]["deposit"], 1900)
         self.assertEqual(floored.get_json()["house"]["price_review_base_rent"], 1700)
 
-    def test_single_source_image_filter_prefers_zillow_then_redfin_then_rent(self):
+    def test_single_source_image_filter_prefers_amh_then_zillow_then_redfin_then_rent(self):
+        amh_mixed = [
+            "https://photos.zillowstatic.com/fp/aaa-p_e.jpg",
+            "https://cdn.amh.com/fl14840/house/image-1-1976x1485.jpg",
+            "https://ssl.cdn-redfin.com/photo/1.jpg",
+            "https://cdn.amh.com/fl14840/house/image-2-3300x2475.jpeg",
+            "https://www.amh.com/photos/cover.jpg",
+        ]
+        self.assertEqual(
+            select_single_source_image_urls(amh_mixed),
+            [
+                "https://cdn.amh.com/fl14840/house/image-1-1976x1485.jpg",
+                "https://cdn.amh.com/fl14840/house/image-2-3300x2475.jpeg",
+                "https://www.amh.com/photos/cover.jpg",
+            ],
+        )
         mixed = [
             "https://ssl.cdn-redfin.com/photo/1.jpg",
             "https://photos.zillowstatic.com/fp/aaa-p_e.jpg",
@@ -4041,6 +4109,231 @@ class PacificCrestTests(unittest.TestCase):
         data = json.loads(match.group(1))
         self.assertEqual(data["address"]["addressRegion"], "FL")
         self.assertEqual(data["address"]["addressLocality"], "Miami")
+
+    def test_amh_report_parses_3d_tour_aliases_and_hides_source(self):
+        token = self.login()
+        tour = "https://www.insidemaps.com/app/walkthrough-tour/?p=3OZjD2WrU8"
+        report = self._report([
+            self._report_property(
+                1,
+                "10023 Reagan Dairy Trail, Bradenton, FL",
+                "Bradenton",
+                "34212",
+                rent="$2,895",
+                state="FL",
+                extras={
+                    "COUNTY": "Manatee",
+                    "PRIMARY_LISTING_URL": "https://www.amh.com/p/fl/bradenton/10023-reagan-dairy-trail-bradenton-fl-34212--fl14840",
+                    "SOURCES_USED": "amh.com | Zillow | Redfin",
+                    "OTHER_SITE_RENT_PRICES": (
+                        "AMH Homes: $2,895/mo :: https://www.amh.com/p/fl/bradenton/10023-reagan-dairy-trail-bradenton-fl-34212--fl14840 | "
+                        "Zillow: $2,950/mo | Redfin: $2,975/mo | Rent.com: $2,940/mo | "
+                        "American Homes 4 Rent: $2,895/mo"
+                    ),
+                    "PRIMARY_IMAGE_URL": "https://cdn.amh.com/fl14840/house/image-1-1976x1485.jpg",
+                    "ALL_IMAGE_URLS": "https://cdn.amh.com/fl14840/house/image-1-1976x1485.jpg | https://photos.zillowstatic.com/fp/skip-p_e.jpg",
+                    "VIRTUAL_TOUR_3D_URLS": "NONE",
+                    "LISTING_DESCRIPTION_CLEAN": "AMH Homes 4 bed in Bradenton with a fenced yard. Listed by American Homes 4 Rent.",
+                    "NEIGHBORHOOD_NAME": "Greenfield Plantation",
+                },
+            )
+        ]).replace("STATE: California", "STATE: Florida").replace(
+            "VIRTUAL_TOUR_3D_URLS: NONE",
+            "VIRTUAL_TOUR_3D_URLS: NONE\n3D Tour Link: " + tour,
+        )
+        parsed = parse_rental_report(report)
+        mapped = parsed["houses"][0]
+        self.assertEqual(mapped["virtual_tour_url"], tour)
+        self.assertEqual(mapped["virtual_tour_enabled"], 1)
+        self.assertEqual([item["source"] for item in mapped["rent_comparisons"]], ["Zillow", "Redfin", "Rent.com"])
+        self.assertNotIn("AMH", mapped["description"])
+        self.assertNotIn("American Homes 4 Rent", mapped["description"])
+        self.assertEqual(
+            mapped["photo_urls"],
+            ["https://cdn.amh.com/fl14840/house/image-1-1976x1485.jpg"],
+        )
+
+        def fake_image(req, timeout=10):
+            return FakeResponse(TINY_PNG, content_type="image/png")
+
+        with patch("app.urlopen", side_effect=fake_image):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(house["virtual_tour_url"], tour)
+        self.assertTrue(house["has_virtual_tour"])
+        self.assertEqual([item["source"] for item in house["rent_comparisons"]], ["Zillow", "Redfin", "Rent.com"])
+        self.assertNotIn("amh", (house["description"] or "").lower())
+        self.assertNotIn("american homes 4 rent", (house["description"] or "").lower())
+        house_id = house["id"]
+        published = self._publish_admin_house(token, house_id)
+        self.assertEqual(published["status"], "public")
+        public_house = self.client.get(f"/api/houses/{house_id}").get_json()["house"]
+        public_blob = json.dumps(public_house).lower()
+        self.assertEqual(public_house["virtual_tour_url"], tour)
+        self.assertTrue(public_house["has_virtual_tour"])
+        self.assertEqual([item["source"] for item in public_house["rent_comparisons"]], ["Zillow", "Redfin", "Rent.com"])
+        self.assertNotIn("amh", public_blob)
+        self.assertNotIn("american homes 4 rent", public_blob)
+        self.assertEqual(public_house["zillow_url"], "")
+
+        push = self._push_config(token)
+        push_report = report.replace("10023 Reagan Dairy Trail", "10024 Reagan Dairy Trail")
+        queued = self.client.post("/api/ingest/" + push["token"], data=push_report, content_type="text/plain")
+        self.assertEqual(queued.status_code, 201, queued.get_json())
+        with patch("app.urlopen", side_effect=fake_image):
+            accepted = self.client.post(
+                f"/api/admin/push-requests/{queued.get_json()['request_id']}/accept",
+                headers=self.auth(token),
+                json={},
+            )
+        self.assertEqual(accepted.status_code, 200, accepted.get_json())
+        pushed = accepted.get_json()["created"][0]["house"]
+        self.assertEqual(pushed["virtual_tour_url"], tour)
+        self.assertEqual([item["source"] for item in pushed["rent_comparisons"]], ["Zillow", "Redfin", "Rent.com"])
+
+        lookup_report = report.replace("10023 Reagan Dairy Trail", "10025 Reagan Dairy Trail")
+
+        def fake_lookup(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "generativelanguage.googleapis.com" in url:
+                prompt = json.loads(req.data.decode("utf-8"))["contents"][0]["parts"][0]["text"]
+                self.assertIn("amh.com", prompt.lower())
+                self.assertIn("3D Tour Link", prompt)
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {"parts": [{"text": lookup_report}]},
+                            }
+                        ]
+                    }
+                )
+            return FakeResponse(TINY_PNG, content_type="image/png")
+
+        with patch("app.urlopen", side_effect=fake_lookup):
+            lookup = self.client.post(
+                "/api/admin/lookup",
+                headers=self.auth(token),
+                json={"address": "10025 Reagan Dairy Trail, Bradenton, FL"},
+            )
+        self.assertEqual(lookup.status_code, 201, lookup.get_json())
+        lookup_house = lookup.get_json()["house"]
+        self.assertEqual(lookup_house["virtual_tour_url"], tour)
+        self.assertEqual([item["source"] for item in lookup_house["rent_comparisons"]], ["Zillow", "Redfin", "Rent.com"])
+
+    def test_amh_comparisons_are_excluded_and_other_sites_still_work(self):
+        self.assertEqual(
+            parse_rent_comparisons(
+                "AMH: $2,895/mo | Zillow: $2,950/mo | American Homes 4 Rent: $2,900/mo | Apartments.com: $2,940/mo"
+            ),
+            [
+                {"source": "Zillow", "price": 2950},
+                {"source": "Apartments.com", "price": 2940},
+            ],
+        )
+        self.assertEqual(
+            parse_rent_comparisons(
+                [
+                    {"source": "amh.com", "price": 2895, "url": "https://www.amh.com/p/example"},
+                    {"source": "Realtor.com", "price": 2990, "url": "https://www.realtor.com/example"},
+                    {"source": "Trulia", "price": 2975},
+                    {"source": "Zillow", "price": 2950, "official_rent_source": "AMH Homes"},
+                ]
+            ),
+            [
+                {"source": "Realtor.com", "price": 2990, "url": "https://www.realtor.com/example"},
+                {"source": "Trulia", "price": 2975},
+            ],
+        )
+        self.assertEqual(sanitize_renter_facing_text("Bright AMH Homes rental from American Homes 4 Rent."), "Bright rental.")
+        self.assertEqual(
+            sanitize_renter_facing_text("4 bed home with a fenced yard. Listed by American Homes 4 Rent."),
+            "4 bed home with a fenced yard.",
+        )
+        token = self.login()
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={
+                "title": "AMH Homes Bradenton rental",
+                "address": "12 Compare St",
+                "city": "Bradenton",
+                "state": "FL",
+                "rent_price": 2800,
+                "description": "Managed by American Homes 4 Rent on amh.com.",
+                "rent_comparisons": [
+                    {"source": "AMH Homes", "price": 2895, "url": "https://www.amh.com/example"},
+                    {"source": "Zillow", "price": 2950, "url": "https://www.zillow.com/example"},
+                    {"source": "Redfin", "price": 2975},
+                ],
+                "status": "pending",
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.get_json())
+        house = created.get_json()["house"]
+        self.assertEqual([item["source"] for item in house["rent_comparisons"]], ["Zillow", "Redfin"])
+        self.assertNotIn("amh", (house["title"] or "").lower())
+        self.assertNotIn("american homes 4 rent", (house["description"] or "").lower())
+        self.assertNotIn("amh.com", (house["description"] or "").lower())
+
+    def test_amh_photo_download_uses_referer_and_blocks_ssrf(self):
+        token = self.login()
+        amh_urls = [
+            "https://cdn.amh.com/fl14840/house/image-1-1976x1485.jpg",
+            "https://cdn.amh.com/fl14840/house/image-2-3300x2475.jpeg",
+        ]
+        report = self._report([
+            self._report_property(
+                1,
+                "10023 Reagan Dairy Trail, Bradenton, FL",
+                "Bradenton",
+                "34212",
+                rent="$2,895",
+                state="FL",
+                extras={
+                    "PRIMARY_IMAGE_URL": amh_urls[0],
+                    "ALL_IMAGE_URLS": " | ".join(amh_urls + ["https://photos.zillowstatic.com/fp/skip-p_e.jpg"]),
+                    "VIRTUAL_TOUR_3D_URLS": "https://www.insidemaps.com/app/walkthrough-tour/?p=3OZjD2WrU8",
+                },
+            )
+        ]).replace("STATE: California", "STATE: Florida")
+        seen = []
+
+        def fake_ok(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            headers = {key.lower(): value for key, value in req.headers.items()}
+            self.assertIn("mozilla", (headers.get("user-agent") or "").lower())
+            self.assertEqual(headers.get("referer"), "https://www.amh.com/")
+            seen.append(url)
+            return FakeResponse(TINY_PNG, content_type="image/png")
+
+        with patch("app.urlopen", side_effect=fake_ok):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(house["photo_urls"], amh_urls)
+        self.assertEqual(imported.get_json()["created"][0]["photos_downloaded"], 2)
+        self.assertEqual(seen, amh_urls)
+        self.assertEqual(house["virtual_tour_url"], "https://www.insidemaps.com/app/walkthrough-tour/?p=3OZjD2WrU8")
+
+        blocked = self.client.post(
+            f"/api/admin/houses/{house['id']}/photos",
+            headers=self.auth(token),
+            json={"url": "http://127.0.0.1/secret.png"},
+        )
+        self.assertEqual(blocked.status_code, 200, blocked.get_json())
+        self.assertEqual(blocked.get_json()["photos_downloaded"], 0)
+        self.assertTrue(blocked.get_json()["photos_skipped"])
 
 
 if __name__ == "__main__":

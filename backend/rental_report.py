@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 LOG = logging.getLogger("openporch.rental_report")
 
 PROMPT_PATH = Path(__file__).resolve().parent / "california_rental_report_prompt.txt"
+FLORIDA_PROMPT_PATH = Path(__file__).resolve().parent / "florida_amh_rental_report_prompt.txt"
 BEGIN_MARK = "===BEGIN_CALIFORNIA_RENTAL_REPORT==="
 END_MARK = "===END_CALIFORNIA_RENTAL_REPORT==="
 ADDRESSES_RE = re.compile(
@@ -25,6 +26,7 @@ FENCE_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 KEY_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]{1,80})\s*:\s*(.*)$")
+ALIAS_LINE_RE = re.compile(r"^(.{2,80}?)\s*:\s*(.*)$")
 SECTION_RE = re.compile(r"^\[SECTION_[0-9]{2}_[A-Z0-9_]+\]$")
 EMPTY_TOKENS = {"", "n/a", "na", "none", "null", "nil", "-", "—"}
 STATE_NAME_TO_CODE = {
@@ -152,6 +154,7 @@ OPTIONAL_REPORT_KEYS = {"OTHER_SITE_RENT_PRICES", "COMPETITOR_RENT_PRICES"}
 RENT_COMPARISON_KEYS = ("OTHER_SITE_RENT_PRICES", "COMPETITOR_RENT_PRICES")
 MAX_RENT_COMPARISONS = 20
 MAX_HOUSE_IMAGES = 40
+AMH_IMAGE_HOSTS = ("amh.com", "cdn.amh.com")
 ZILLOW_IMAGE_HOSTS = ("zillowstatic.com", "zillow.com", "zillow.net")
 REDFIN_IMAGE_HOSTS = ("cdn-redfin.com", "redfin.com")
 RENT_IMAGE_HOSTS = (
@@ -159,6 +162,67 @@ RENT_IMAGE_HOSTS = (
     "rentcafe.com",
     "forrent.com",
     "rentpath.com",
+)
+TOUR_FIELD_ALIASES = {
+    "VIRTUAL_TOUR_3D_URLS",
+    "VIRTUAL_TOUR_3D_URL",
+    "VIRTUAL_TOUR_URL",
+    "VIRTUAL_TOUR_URLS",
+    "VIRTUAL_TOUR_LINK",
+    "VIRTUAL_TOUR",
+    "3D_TOUR_LINK",
+    "3D_TOUR_URL",
+    "3D_TOUR_URLS",
+    "3D_TOUR",
+    "3DTOUR_LINK",
+    "3DTOUR_URL",
+    "3DTOUR",
+    "MATTERPORT",
+    "MATTERPORT_URL",
+    "MATTERPORT_LINK",
+    "INSIDEMAPS",
+    "INSIDEMAPS_URL",
+    "WALKTHROUGH_TOUR",
+    "WALKTHROUGH_URL",
+}
+JSON_TOUR_KEYS = (
+    "virtual_tour_url",
+    "virtualTourUrl",
+    "virtual_tour",
+    "virtualTour",
+    "3D Tour Link",
+    "3D Tour URL",
+    "3D Tour",
+    "3d_tour_link",
+    "3d_tour_url",
+    "3d_tour",
+    "Virtual Tour",
+    "Virtual Tour Link",
+    "Virtual Tour URL",
+    "Matterport",
+    "matterport",
+    "VIRTUAL_TOUR_3D_URLS",
+)
+AMH_BRAND_RE = re.compile(
+    r"(?i)(?:https?://)?(?:www\.)?(?:cdn\.)?amh\.com\S*"
+    r"|\bamerican homes 4 rent(?:,?\s*l\.?p\.?)?\b"
+    r"|\bamh homes\b"
+    r"|\bamh living\b"
+    r"|\bah4r\b"
+    r"|\bamh\b"
+)
+AMH_SOURCE_RE = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:amh(?:\s+homes)?|american homes 4 rent|ah4r)(?:$|[^a-z0-9])"
+    r"|amh\.com"
+)
+RENTER_FACING_REPORT_KEYS = (
+    "LISTING_DESCRIPTION_CLEAN",
+    "RED_FLAGS_OR_VERIFY_ITEMS",
+    "MOVE_IN_SPECIALS",
+    "PROPERTY_MANAGER_OR_BROKERAGE",
+    "LISTING_CONTACT_EMAIL_OR_URL",
+    "PET_RESTRICTIONS",
+    "NEIGHBORHOOD_NAME",
 )
 
 
@@ -168,8 +232,40 @@ class ReportParseError(ValueError):
         self.diagnostics = diagnostics or {}
 
 
-def load_prompt_template():
-    return PROMPT_PATH.read_text(encoding="utf-8").strip() + "\n"
+def normalize_prompt_state(value):
+    code = normalize_state_code(value)
+    if code in {"CA", "FL"}:
+        return code
+    lowered = str(value or "").strip().lower()
+    if lowered in {"auto", "detect", ""}:
+        return ""
+    return ""
+
+
+def prompt_state_for_addresses(addresses, explicit=""):
+    requested = normalize_prompt_state(explicit)
+    if requested:
+        return requested
+    found = []
+    for address in addresses or []:
+        state = infer_state_from_text(address) or state_from_zip(extract_zip_code(address))
+        if state in {"CA", "FL"} and state not in found:
+            found.append(state)
+    if len(found) == 1:
+        return found[0]
+    return "CA"
+
+
+def load_prompt_template(state="CA"):
+    path = FLORIDA_PROMPT_PATH if normalize_prompt_state(state) == "FL" else PROMPT_PATH
+    return path.read_text(encoding="utf-8").strip() + "\n"
+
+
+def load_prompt_templates():
+    return {
+        "CA": load_prompt_template("CA").strip(),
+        "FL": load_prompt_template("FL").strip(),
+    }
 
 
 def normalize_state_code(value):
@@ -234,18 +330,103 @@ def resolve_house_state(explicit="", *address_parts, zip_code=""):
     return "CA"
 
 
-def house_info_prompt(addresses):
+def house_info_prompt(addresses, state=""):
     cleaned = [str(item).strip() for item in addresses if str(item).strip()]
+    prompt_state = prompt_state_for_addresses(cleaned, state)
     if not cleaned:
-        cleaned = ["<Paste Florida or California Address 1 here>"]
+        cleaned = [
+            "<Paste Florida Address 1 here>"
+            if prompt_state == "FL"
+            else "<Paste California Address 1 here>"
+        ]
     lines = [f"{index}. {address}" for index, address in enumerate(cleaned, start=1)]
     block = "[ADDRESSES_START]\n" + "\n".join(lines) + "\n[ADDRESSES_END]"
-    template = load_prompt_template()
+    template = load_prompt_template(prompt_state)
     start = template.rfind("[ADDRESSES_START]")
     end = template.rfind("[ADDRESSES_END]")
     if start >= 0 and end > start and template[start:end].count("\n") >= 1:
         return (template[:start] + block + template[end + len("[ADDRESSES_END]") :]).strip()
     return (template.rstrip() + "\n\n" + block).strip()
+
+
+def normalize_report_key(value):
+    text = str(value or "").strip().upper()
+    text = text.replace("&", " AND ")
+    text = re.sub(r"[^A-Z0-9]+", "_", text)
+    return text.strip("_")
+
+
+def is_tour_field_key(value):
+    return normalize_report_key(value) in TOUR_FIELD_ALIASES
+
+
+def is_amh_brand_text(value):
+    text = str(value or "").strip()
+    if not text:
+        return False
+    return bool(AMH_SOURCE_RE.search(text) or AMH_BRAND_RE.search(text))
+
+
+def sanitize_renter_facing_text(value):
+    text = "" if value is None else str(value)
+    if not text:
+        return ""
+    cleaned = AMH_BRAND_RE.sub(" ", text)
+    cleaned = re.sub(
+        r"(?i)\b(?:listed|managed|operated|offered|provided|leased)\s+by\s*(?=[.!,;:]|$)",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(r"(?i)\bfrom\s*(?=[.!,]|$)", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned)
+    cleaned = cleaned.strip(" \t-|,;:/")
+    return cleaned.strip()
+
+
+def sanitize_renter_facing_list(values):
+    items = []
+    seen = set()
+    for item in values or []:
+        cleaned = sanitize_renter_facing_text(item)
+        token = cleaned.lower()
+        if not cleaned or token in seen:
+            continue
+        seen.add(token)
+        items.append(cleaned)
+    return items
+
+
+def is_amh_comparison(entry):
+    if not isinstance(entry, dict):
+        return is_amh_brand_text(entry)
+    source = entry.get("source") or entry.get("website") or entry.get("name") or entry.get("site") or ""
+    url = entry.get("url") or entry.get("listing_url") or entry.get("source_url") or ""
+    official = entry.get("official_rent_source") or ""
+    return is_amh_brand_text(source) or is_amh_brand_text(url) or is_amh_brand_text(official)
+
+
+def exclude_amh_rent_comparisons(items):
+    kept = []
+    for item in items or []:
+        if is_amh_comparison(item):
+            continue
+        kept.append(item)
+    return kept
+
+
+def extract_tour_urls_from_mapping(data):
+    if not isinstance(data, dict):
+        return extract_urls(data)
+    urls = []
+    for key in JSON_TOUR_KEYS:
+        if key in data:
+            urls.extend(url for url in extract_urls(data.get(key)) if url not in urls)
+    for key, value in data.items():
+        if is_tour_field_key(key):
+            urls.extend(url for url in extract_urls(value) if url not in urls)
+    return urls
 
 
 def is_empty_value(value):
@@ -295,6 +476,8 @@ def image_source_family(url):
     host = (urlparse(str(url or "")).hostname or "").lower().rstrip(".")
     if not host:
         return ""
+    if _host_matches(host, AMH_IMAGE_HOSTS):
+        return "amh"
     if _host_matches(host, ZILLOW_IMAGE_HOSTS):
         return "zillow"
     if _host_matches(host, REDFIN_IMAGE_HOSTS):
@@ -328,7 +511,9 @@ def select_single_source_image_urls(urls, limit=MAX_HOUSE_IMAGES):
             groups[family] = []
             order.append(family)
         groups[family].append(url)
-    if "zillow" in groups:
+    if "amh" in groups:
+        chosen = groups["amh"]
+    elif "zillow" in groups:
         chosen = groups["zillow"]
     elif "redfin" in groups:
         chosen = groups["redfin"]
@@ -380,6 +565,8 @@ def parse_rent_comparison_entry(value):
         entry = {"source": source[:80], "price": price}
         if url:
             entry["url"] = url
+        if is_amh_comparison(entry) or is_amh_brand_text(value.get("official_rent_source")):
+            return None
         return entry
     raw = clean_value(value)
     if not raw:
@@ -409,6 +596,8 @@ def parse_rent_comparison_entry(value):
     entry = {"source": source[:80], "price": price}
     if url:
         entry["url"] = url
+    if is_amh_comparison(entry):
+        return None
     return entry
 
 
@@ -448,7 +637,7 @@ def parse_rent_comparisons(value):
 def _dedupe_rent_comparisons(items):
     seen = set()
     ordered = []
-    for item in items:
+    for item in exclude_amh_rent_comparisons(items):
         token = (item.get("source") or "").strip().lower()
         if not token or token in seen:
             continue
@@ -658,7 +847,7 @@ def map_report_fields(fields, fallback_address="", property_index=1):
     photo_urls.extend(primary)
     photo_urls.extend(url for url in extract_urls(fields.get("ALL_IMAGE_URLS")) if url not in photo_urls)
     photo_urls = select_single_source_image_urls(photo_urls)
-    tour_urls = extract_urls(fields.get("VIRTUAL_TOUR_3D_URLS"))
+    tour_urls = extract_tour_urls_from_mapping(fields)
     video_urls = extract_urls(fields.get("VIDEO_TOUR_URLS"))
     listing_url = ""
     listing_urls = extract_urls(fields.get("PRIMARY_LISTING_URL"))
@@ -669,12 +858,12 @@ def map_report_fields(fields, fallback_address="", property_index=1):
     if year_built is not None:
         year_built = int(year_built)
     mapped = {
-        "title": _title(fields, address, city),
+        "title": sanitize_renter_facing_text(_title(fields, address, city)) or address,
         "address": address,
         "city": city,
         "state": state,
         "zip_code": zip_code,
-        "neighborhood": clean_value(fields.get("NEIGHBORHOOD_NAME")),
+        "neighborhood": sanitize_renter_facing_text(clean_value(fields.get("NEIGHBORHOOD_NAME"))),
         "rent_price": rent,
         "deposit": parse_money(fields.get("SECURITY_DEPOSIT_USD")),
         "beds": parse_number(fields.get("BEDROOMS")),
@@ -683,11 +872,11 @@ def map_report_fields(fields, fallback_address="", property_index=1):
         "property_type": clean_value(fields.get("PROPERTY_TYPE")),
         "year_built": year_built,
         "available_date": clean_value(fields.get("AVAILABLE_DATE")),
-        "pet_policy": _pet_policy(fields),
-        "parking": _parking(fields),
-        "lease_term": clean_value(fields.get("LEASE_DURATION_OPTIONS")),
-        "description": clean_value(fields.get("LISTING_DESCRIPTION_CLEAN")),
-        "amenities": amenity_items(fields),
+        "pet_policy": sanitize_renter_facing_text(_pet_policy(fields)),
+        "parking": sanitize_renter_facing_text(_parking(fields)),
+        "lease_term": sanitize_renter_facing_text(clean_value(fields.get("LEASE_DURATION_OPTIONS"))),
+        "description": sanitize_renter_facing_text(clean_value(fields.get("LISTING_DESCRIPTION_CLEAN"))),
+        "amenities": sanitize_renter_facing_list(amenity_items(fields)),
         "zillow_url": listing_url,
         "virtual_tour_url": virtual_tour,
         "virtual_tour_enabled": 1 if virtual_tour else 0,
@@ -715,9 +904,23 @@ def parse_property_block(block, property_index):
             current_key = None
             continue
         match = KEY_LINE_RE.match(line)
-        if match:
-            key = match.group(1).strip()
-            value = match.group(2).strip()
+        alias_match = None if match else ALIAS_LINE_RE.match(line)
+        if match or (alias_match and is_tour_field_key(alias_match.group(1))):
+            if match:
+                key = match.group(1).strip()
+                value = match.group(2).strip()
+            else:
+                key = normalize_report_key(alias_match.group(1))
+                value = alias_match.group(2).strip()
+            if is_tour_field_key(key):
+                existing = fields.get("VIRTUAL_TOUR_3D_URLS") or ""
+                incoming_urls = extract_urls(value)
+                if incoming_urls and (is_empty_value(existing) or not extract_urls(existing)):
+                    fields["VIRTUAL_TOUR_3D_URLS"] = " | ".join(incoming_urls)
+                elif key not in fields:
+                    fields[key] = value
+                current_key = "VIRTUAL_TOUR_3D_URLS"
+                continue
             if key in fields:
                 warnings.append(f"Property {property_index} repeated key {key}; keeping the first value.")
                 LOG.warning("property %s repeated key %s", property_index, key)

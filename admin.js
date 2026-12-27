@@ -1,7 +1,7 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", promptTemplates: { CA: "", FL: "" }, copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false };
 
   const $ = (id) => document.getElementById(id);
   let lockedScrollY = 0;
@@ -408,7 +408,7 @@
         <div class="full rent-compare-editor" data-rent-compare="${house.id}">
           <div class="photo-manager-head">
             <strong>Other website rent prices</strong>
-            <span class="muted">Listed rents from Zillow, Redfin, Apartments.com, and other rental sites. These appear in Compare Rent on the public listing.</span>
+            <span class="muted">Listed rents from Zillow, Redfin, Rent.com, Apartments.com, Realtor.com, Trulia, and other rental sites. These appear in Compare Rent on the public listing. The listing source is never included here.</span>
           </div>
           <div class="rent-compare-rows" data-rent-rows="${house.id}">
             ${rentComparisonRows(house)}
@@ -1098,9 +1098,40 @@
     return [...document.querySelectorAll(".prompt-address")].map((input) => input.value.trim()).filter(Boolean);
   }
 
+  function inferPromptStateFromAddress(address) {
+    const text = String(address || "");
+    if (/\b(FL|Florida)\b/i.test(text) || /\b3[2-4]\d{3}\b/.test(text)) return "FL";
+    if (/\b(CA|California)\b/i.test(text) || /\b9[0-6]\d{3}\b/.test(text)) return "CA";
+    return "";
+  }
+
+  function selectedPromptState() {
+    const selected = ($("prompt-state") && $("prompt-state").value) || "auto";
+    if (selected === "FL" || selected === "CA") return selected;
+    const found = [];
+    promptAddressValues().forEach((address) => {
+      const stateCode = inferPromptStateFromAddress(address);
+      if (stateCode && !found.includes(stateCode)) found.push(stateCode);
+    });
+    return found.length === 1 ? found[0] : "CA";
+  }
+
+  function promptStateLabel(stateCode) {
+    return stateCode === "FL" ? "Florida — AMH Homes" : "California — Standard / Previous version";
+  }
+
+  function promptLeadText(stateCode) {
+    if (stateCode === "FL") {
+      return "Florida prompt: take property details, photos, and the 3D tour link only from the matching amh.com listing, use that listing’s rent as the official rent, and record Zillow, Redfin, Rent.com, Apartments.com, Realtor.com, Trulia, and similar sites only for Compare Rent. Renter-facing text must never name the listing source.";
+    }
+    return "California prompt: previous standard lookup. Report the official rent — typically Zillow, Redfin, Rent.com, or the top real estate website — record other sites’ rents, and collect accurate photo URLs from one source only, preferring Zillow, then Redfin, then Rent.com.";
+  }
+
   function fillPromptTemplate(addresses) {
-    const template = state.promptTemplate || $("prompt-output").value || "";
-    const lines = (addresses.length ? addresses : ["<Paste Florida or California Address 1 here>"]).map((address, index) => (index + 1) + ". " + address);
+    const promptState = selectedPromptState();
+    const template = (state.promptTemplates && state.promptTemplates[promptState]) || state.promptTemplate || $("prompt-output").value || "";
+    const placeholder = promptState === "FL" ? "<Paste Florida Address 1 here>" : "<Paste California Address 1 here>";
+    const lines = (addresses.length ? addresses : [placeholder]).map((address, index) => (index + 1) + ". " + address);
     const block = "[ADDRESSES_START]\n" + lines.join("\n") + "\n[ADDRESSES_END]";
     const start = template.lastIndexOf("[ADDRESSES_START]");
     const end = template.lastIndexOf("[ADDRESSES_END]");
@@ -1141,6 +1172,9 @@
   }
 
   function renderPromptLive() {
+    const promptState = selectedPromptState();
+    if ($("prompt-state-label")) $("prompt-state-label").textContent = promptStateLabel(promptState);
+    if ($("prompt-lead")) $("prompt-lead").textContent = promptLeadText(promptState);
     $("prompt-output").value = (fillPromptTemplate(promptAddressValues()) + promptPushInstructions()).trim();
   }
 
@@ -1157,13 +1191,15 @@
 
   async function loadPromptTemplate() {
     const data = await api("/api/admin/ai-prompt");
-    state.promptTemplate = data.template || data.prompt || "";
+    state.promptTemplates = data.templates || { CA: data.template || data.prompt || "", FL: data.template || data.prompt || "" };
+    state.promptTemplate = state.promptTemplates.CA || data.template || data.prompt || "";
     if (!state.pushConfig) {
       try { state.pushConfig = await api("/api/admin/push-config"); } catch (_err) { state.pushConfig = null; }
     }
     renderPromptLive();
   }
 
+  if ($("prompt-state")) $("prompt-state").addEventListener("change", renderPromptLive);
   $("prompt-add-address").addEventListener("click", () => {
     const addresses = [...document.querySelectorAll(".prompt-address")].map((input) => input.value);
     addresses.push("");
