@@ -21,6 +21,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from functools import wraps
@@ -94,6 +95,16 @@ from push_ingest import (
     source_label_from,
     source_url_from,
     tokens_match,
+)
+from image_cache import (
+    content_hash,
+    content_type_allows_image,
+    is_local_upload_url,
+    optimize_image_bytes,
+    sniff_image,
+    url_hash,
+    verify_image_bytes,
+    write_cached_bytes,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -200,6 +211,9 @@ GEMINI_BACKOFF = (2, 5, 10)
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 IMAGE_TIMEOUT = 12
 MAX_HOUSE_IMAGES = 40
+IMAGE_CACHE_WORKERS = 8
+IMAGE_CACHE_INLINE_LIMIT = 48
+IMAGE_DOWNLOAD_RETRIES = 2
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -429,16 +443,21 @@ def env_path(name, default):
     return Path(value) if value else Path(default)
 
 
-def sniff_image(data):
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg", ".jpg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png", ".png"
-    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
-        return "image/gif", ".gif"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp", ".webp"
-    return None, None
+def local_listing_photos(photos, include_private=False):
+    cleaned = []
+    for photo in photos or []:
+        if not isinstance(photo, dict):
+            continue
+        url = photo.get("url") or ""
+        if not is_local_upload_url(url):
+            continue
+        item = dict(photo)
+        if not include_private:
+            item.pop("source_url", None)
+            item.pop("url_hash", None)
+            item.pop("content_hash", None)
+        cleaned.append(item)
+    return cleaned
 
 
 def configure_logging():
@@ -647,9 +666,7 @@ def public_listing_url(value, public=False):
 
 
 def public_house(row, include_private=False):
-    photos = normalize_photos(json.loads(row["photos"] or "[]"))
-    if not include_private:
-        photos = [{key: value for key, value in photo.items() if key != "source_url"} for photo in photos]
+    photos = local_listing_photos(normalize_photos(json.loads(row["photos"] or "[]")), include_private=include_private)
     amenities = sanitize_renter_facing_list(json.loads(row["amenities"] or "[]"))
     data = {
         "id": row["id"],
@@ -677,6 +694,11 @@ def public_house(row, include_private=False):
         "photos": photos,
         "cover_url": next((p.get("url") for p in photos if p.get("cover")), photos[0]["url"] if photos else ""),
         "no_images_found": not photos,
+        "image_cache_status": (
+            row["image_cache_status"]
+            if "image_cache_status" in row.keys() and row["image_cache_status"]
+            else ("ready" if photos else "none")
+        ),
         "status": row["status"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -786,6 +808,10 @@ def create_app(test_config=None):
         PUBLIC_SITE_URL=(os.environ.get("PUBLIC_SITE_URL") or "https://openporch.homes/").rstrip("/") + "/",
         PUBLIC_API_URL=(os.environ.get("PUBLIC_API_URL") or "").rstrip("/"),
         TESTING=False,
+        IMAGE_CACHE_WORKERS=int(os.environ.get("IMAGE_CACHE_WORKERS") or str(IMAGE_CACHE_WORKERS)),
+        IMAGE_CACHE_INLINE_LIMIT=int(os.environ.get("IMAGE_CACHE_INLINE_LIMIT") or str(IMAGE_CACHE_INLINE_LIMIT)),
+        IMAGE_CACHE_ASYNC=os.environ.get("IMAGE_CACHE_ASYNC") == "1",
+        IMAGE_CACHE_SYNC=os.environ.get("IMAGE_CACHE_SYNC") == "1",
         MAX_CONTENT_LENGTH=max(MAX_REPORT_BYTES + (MAX_IMAGE_BYTES * 4), 64 * 1024 * 1024),
     )
     if test_config:
@@ -816,9 +842,10 @@ def create_app(test_config=None):
 
     def db():
         if "db" not in g:
-            conn = sqlite3.connect(app.config["DATABASE"])
+            conn = sqlite3.connect(app.config["DATABASE"], timeout=30)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
             g.db = conn
         return g.db
 
@@ -829,7 +856,9 @@ def create_app(test_config=None):
             conn.close()
 
     def init_db():
-        conn = sqlite3.connect(app.config["DATABASE"])
+        conn = sqlite3.connect(app.config["DATABASE"], timeout=30)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS houses (
@@ -865,7 +894,8 @@ def create_app(test_config=None):
                 view_count INTEGER NOT NULL DEFAULT 0,
                 rent_comparisons_json TEXT NOT NULL DEFAULT '[]',
                 price_review_base_rent REAL,
-                price_review_adjustment REAL
+                price_review_adjustment REAL,
+                image_cache_status TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS applications (
                 id TEXT PRIMARY KEY,
@@ -1080,6 +1110,8 @@ def create_app(test_config=None):
             conn.execute("ALTER TABLE houses ADD COLUMN price_review_base_rent REAL")
         if "price_review_adjustment" not in columns:
             conn.execute("ALTER TABLE houses ADD COLUMN price_review_adjustment REAL")
+        if "image_cache_status" not in columns:
+            conn.execute("ALTER TABLE houses ADD COLUMN image_cache_status TEXT NOT NULL DEFAULT ''")
         app_columns = [item[1] for item in conn.execute("PRAGMA table_info(applications)").fetchall()]
         if "answers_json" not in app_columns:
             conn.execute("ALTER TABLE applications ADD COLUMN answers_json TEXT NOT NULL DEFAULT '{}'")
@@ -1113,6 +1145,37 @@ def create_app(test_config=None):
             """
         )
         seed_gemini_api_keys(conn)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS image_cache (
+                url_hash TEXT PRIMARY KEY,
+                source_url TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                byte_size INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_image_cache_content ON image_cache(content_hash)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS image_cache_jobs (
+                id TEXT PRIMARY KEY,
+                house_id TEXT NOT NULL,
+                urls_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                downloaded INTEGER NOT NULL DEFAULT 0,
+                skipped_json TEXT NOT NULL DEFAULT '[]',
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS push_requests (
@@ -1571,18 +1634,40 @@ def create_app(test_config=None):
         )
         return house
 
-    def save_photos(house_id, photos):
-        db().execute(
-            "UPDATE houses SET photos = ?, updated_at = ? WHERE id = ?",
-            (json.dumps(photos), utc_now(), house_id),
-        )
+    def save_photos(house_id, photos, cache_status=None):
+        if cache_status is None:
+            db().execute(
+                "UPDATE houses SET photos = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(photos), utc_now(), house_id),
+            )
+        else:
+            db().execute(
+                "UPDATE houses SET photos = ?, image_cache_status = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(photos), cache_status, utc_now(), house_id),
+            )
         db().commit()
 
-    def cleanup_photos(photos):
+    def photo_filename_in_use(filename, conn=None):
+        target = conn or db()
+        rows = target.execute("SELECT photos FROM houses").fetchall()
+        for row in rows:
+            try:
+                photos = json.loads(row["photos"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                photos = []
+            for photo in photos:
+                if isinstance(photo, dict) and photo.get("filename") == filename:
+                    return True
+        return False
+
+    def cleanup_photos(photos, conn=None):
         upload_root = Path(app.config["UPLOAD_DIR"]).resolve()
+        target = conn or db()
         for photo in photos or []:
             filename = photo.get("filename") or ""
             if not filename or not SAFE_FILENAME.match(filename):
+                continue
+            if photo_filename_in_use(filename, target):
                 continue
             path = (upload_root / filename).resolve()
             if path.parent == upload_root and path.exists():
@@ -1590,24 +1675,24 @@ def create_app(test_config=None):
                     path.unlink()
                 except OSError:
                     pass
+            target.execute("DELETE FROM image_cache WHERE filename = ?", (filename,))
+        if conn is None:
+            db().commit()
 
     def write_image_bytes(data, content_type_hint=""):
-        mime, ext = sniff_image(data)
+        mime, ext = verify_image_bytes(data)
         if not mime:
-            guessed = (content_type_hint or "").split(";")[0].strip().lower()
-            if guessed in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
-                ext = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}[guessed]
-                mime = guessed
-            else:
-                return None
-        filename = f"{uuid.uuid4().hex}{ext}"
-        dest = Path(app.config["UPLOAD_DIR"]) / filename
-        dest.write_bytes(data)
+            return None
+        optimized, mime, ext = optimize_image_bytes(data, mime)
+        if not optimized or not mime:
+            return None
+        stored = write_cached_bytes(app.config["UPLOAD_DIR"], optimized, mime, ext)
         return {
             "id": uuid.uuid4().hex,
-            "filename": filename,
-            "url": f"/api/uploads/{filename}",
-            "content_type": mime,
+            "filename": stored["filename"],
+            "url": stored["url"],
+            "content_type": stored["content_type"],
+            "content_hash": stored["content_hash"],
             "cover": False,
         }
 
@@ -1640,63 +1725,139 @@ def create_app(test_config=None):
             headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
         return headers
 
-    def download_image(url):
+    image_cache_lock = threading.Lock()
+
+    def cache_lookup(url, conn=None):
+        digest = url_hash(url)
+        target = conn or db()
+        row = target.execute(
+            "SELECT filename, content_type, content_hash FROM image_cache WHERE url_hash = ?",
+            (digest,),
+        ).fetchone()
+        if not row:
+            return None
+        path = Path(app.config["UPLOAD_DIR"]) / row["filename"]
+        if not path.exists():
+            target.execute("DELETE FROM image_cache WHERE url_hash = ?", (digest,))
+            if conn is None:
+                db().commit()
+            return None
+        return {
+            "id": uuid.uuid4().hex,
+            "filename": row["filename"],
+            "url": f"/api/uploads/{row['filename']}",
+            "content_type": row["content_type"],
+            "content_hash": row["content_hash"],
+            "url_hash": digest,
+            "source_url": url,
+            "cover": False,
+        }
+
+    def cache_store(url, photo, conn=None):
+        digest = url_hash(url)
+        target = conn or db()
+        target.execute(
+            """
+            INSERT INTO image_cache (url_hash, source_url, content_hash, filename, content_type, byte_size, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(url_hash) DO UPDATE SET
+                source_url = excluded.source_url,
+                content_hash = excluded.content_hash,
+                filename = excluded.filename,
+                content_type = excluded.content_type,
+                byte_size = excluded.byte_size
+            """,
+            (
+                digest,
+                url,
+                photo.get("content_hash") or "",
+                photo.get("filename") or "",
+                photo.get("content_type") or "",
+                int(photo.get("bytes") or 0),
+                utc_now(),
+            ),
+        )
+        if conn is None:
+            db().commit()
+
+    def fetch_image_bytes(url):
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"}:
-            LOG.warning("image download skipped url=%s reason=unsupported url", url)
-            return None, "unsupported url"
+            return None, "", "unsupported url"
         try:
             safe_url = assert_safe_fetch_url(url)
         except ValueError as exc:
-            reason = str(exc) or "unsafe url"
-            LOG.warning("image download skipped url=%s reason=%s", url, reason)
-            return None, reason
+            return None, "", str(exc) or "unsafe url"
         req = Request(safe_url, headers=image_download_headers(safe_url))
-        try:
-            with urlopen(req, timeout=IMAGE_TIMEOUT) as resp:
-                final_url = ""
-                if hasattr(resp, "geturl"):
-                    final_url = resp.geturl() or ""
-                if final_url:
-                    try:
-                        assert_safe_fetch_url(final_url)
-                    except ValueError as exc:
-                        reason = str(exc) or "unsafe redirect"
-                        LOG.warning("image download skipped url=%s reason=%s", url, reason)
-                        return None, reason
-                status = int(getattr(resp, "status", 200) or 200)
-                content_type = (resp.headers.get("Content-Type", "") or "").split(";")[0].strip().lower()
-                data = resp.read(MAX_IMAGE_BYTES + 1)
-        except HTTPError as exc:
-            reason = f"HTTP {exc.code}"
-            LOG.warning("image download failed url=%s reason=%s", url, reason)
-            return None, reason
-        except (URLError, TimeoutError, ValueError, OSError) as exc:
-            reason = str(exc) or "download failed"
-            LOG.warning("image download failed url=%s reason=%s", url, reason)
-            return None, reason
-        if status != 200:
-            reason = f"HTTP {status}"
-            LOG.warning("image download failed url=%s reason=%s", url, reason)
-            return None, reason
-        if len(data) > MAX_IMAGE_BYTES:
-            LOG.warning("image download failed url=%s reason=image too large", url)
-            return None, "image too large"
-        sniffed, _ext = sniff_image(data)
-        allowed_types = {"image/jpeg", "image/png", "image/webp", "image/gif", "application/octet-stream", "binary/octet-stream", ""}
-        if content_type and content_type not in allowed_types and not content_type.startswith("image/"):
+        last_reason = "download failed"
+        for attempt in range(IMAGE_DOWNLOAD_RETRIES):
+            try:
+                with urlopen(req, timeout=IMAGE_TIMEOUT) as resp:
+                    final_url = ""
+                    if hasattr(resp, "geturl"):
+                        final_url = resp.geturl() or ""
+                    if final_url:
+                        try:
+                            assert_safe_fetch_url(final_url)
+                        except ValueError as exc:
+                            return None, "", str(exc) or "unsafe redirect"
+                    status = int(getattr(resp, "status", 200) or 200)
+                    content_type = (resp.headers.get("Content-Type", "") or "").split(";")[0].strip().lower()
+                    data = resp.read(MAX_IMAGE_BYTES + 1)
+                if status != 200:
+                    last_reason = f"HTTP {status}"
+                    if status < 500:
+                        return None, content_type, last_reason
+                    continue
+                if len(data) > MAX_IMAGE_BYTES:
+                    return None, content_type, "image too large"
+                return data, content_type, None
+            except HTTPError as exc:
+                last_reason = f"HTTP {exc.code}"
+                if int(exc.code or 0) < 500:
+                    return None, "", last_reason
+            except (URLError, TimeoutError, ValueError, OSError) as exc:
+                last_reason = str(exc) or "download failed"
+            if attempt + 1 < IMAGE_DOWNLOAD_RETRIES:
+                time.sleep(0.2)
+        return None, "", last_reason
+
+    def persist_downloaded_image(url, data, content_type):
+        if not content_type_allows_image(content_type) and not sniff_image(data)[0]:
             LOG.warning("image download failed url=%s reason=unexpected content type %s", url, content_type)
             return None, f"unexpected content type {content_type}"
-        if content_type.startswith("image/") is False and not sniffed:
-            LOG.warning("image download failed url=%s reason=not an image content_type=%s", url, content_type or "missing")
+        mime, _ext = verify_image_bytes(data)
+        if not mime:
+            LOG.warning(
+                "image download failed url=%s reason=not an image content_type=%s",
+                url,
+                content_type or "missing",
+            )
             return None, "not an image"
-        photo = write_image_bytes(data, content_type)
-        if not photo:
-            LOG.warning("image download failed url=%s reason=not an image", url)
-            return None, "not an image"
-        photo["source_url"] = url
+        with image_cache_lock:
+            cached = cache_lookup(url)
+            if cached:
+                return cached, None
+            photo = write_image_bytes(data, content_type)
+            if not photo:
+                LOG.warning("image download failed url=%s reason=not an image", url)
+                return None, "not an image"
+            photo["source_url"] = url
+            photo["url_hash"] = url_hash(url)
+            cache_store(url, photo)
         LOG.info("image download ok url=%s bytes=%s content_type=%s", url, len(data), photo.get("content_type"))
         return photo, None
+
+    def download_image(url):
+        cached = cache_lookup(url)
+        if cached:
+            LOG.info("image cache hit url=%s filename=%s", url, cached.get("filename"))
+            return cached, None
+        data, content_type, reason = fetch_image_bytes(url)
+        if reason:
+            LOG.warning("image download failed url=%s reason=%s", url, reason)
+            return None, reason
+        return persist_downloaded_image(url, data, content_type)
 
     def attach_downloaded_photos(photo_urls):
         photos = []
@@ -1705,12 +1866,51 @@ def create_app(test_config=None):
         if not urls:
             LOG.info("no image URLs to download")
             return photos, skipped
+        pending = []
+        cached_by_url = {}
         for url in urls:
+            cached = cache_lookup(url)
+            if cached:
+                cached_by_url[url] = cached
+            else:
+                pending.append(url)
+        fetched = {}
+        workers = max(1, min(int(app.config.get("IMAGE_CACHE_WORKERS") or IMAGE_CACHE_WORKERS), max(len(pending), 1)))
+
+        def _fetch(url):
             try:
-                photo, reason = download_image(url)
+                data, content_type, reason = fetch_image_bytes(url)
             except Exception as exc:
                 LOG.exception("image download unexpected error url=%s", url)
-                photo, reason = None, str(exc)
+                return url, None, "", str(exc)
+            return url, data, content_type, reason
+
+        if pending:
+            if workers == 1 or len(pending) == 1:
+                fetched_rows = [_fetch(url) for url in pending]
+            else:
+                fetched_rows = []
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [pool.submit(_fetch, url) for url in pending]
+                    for future in as_completed(futures):
+                        fetched_rows.append(future.result())
+            for url, data, content_type, reason in fetched_rows:
+                fetched[url] = (data, content_type, reason)
+        seen_urls = set()
+        for url in urls:
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            if url in cached_by_url:
+                photo, reason = dict(cached_by_url[url]), None
+                photo["id"] = uuid.uuid4().hex
+            else:
+                data, content_type, reason = fetched.get(url, (None, "", "download failed"))
+                if reason:
+                    LOG.warning("image download failed url=%s reason=%s", url, reason)
+                    photo = None
+                else:
+                    photo, reason = persist_downloaded_image(url, data, content_type)
             if photo:
                 photos.append(photo)
             else:
@@ -1737,6 +1937,149 @@ def create_app(test_config=None):
             "no_images_found": True,
             "image_status": reason,
         }
+
+    image_cache_wakeup = threading.Event()
+    image_cache_worker_started = {"value": False}
+
+    def image_cache_should_inline(total_urls):
+        if app.config.get("IMAGE_CACHE_SYNC"):
+            return True
+        if app.config.get("IMAGE_CACHE_ASYNC"):
+            return False
+        if app.config.get("TESTING"):
+            return True
+        limit = int(app.config.get("IMAGE_CACHE_INLINE_LIMIT") or IMAGE_CACHE_INLINE_LIMIT)
+        return int(total_urls or 0) <= limit
+
+    def set_house_cache_status(house_id, status):
+        db().execute(
+            "UPDATE houses SET image_cache_status = ?, updated_at = ? WHERE id = ?",
+            (status, utc_now(), house_id),
+        )
+        db().commit()
+
+    def cache_house_images(house_id, photo_urls):
+        row = house_row(house_id)
+        if not row:
+            return [], [{"url": "", "reason": "house not found"}]
+        urls = select_single_source_image_urls(as_url_list(photo_urls), limit=MAX_HOUSE_IMAGES)
+        if not urls:
+            save_photos(house_id, json.loads(row["photos"] or "[]"), cache_status="none")
+            return [], []
+        set_house_cache_status(house_id, "caching")
+        try:
+            photos, skipped = attach_downloaded_photos(urls)
+        except Exception:
+            LOG.exception("image cache failed house_id=%s", house_id)
+            photos, skipped = [], [{"url": "", "reason": "image download failed"}]
+        status = "ready" if photos else "none"
+        save_photos(house_id, photos, cache_status=status)
+        return photos, skipped
+
+    def enqueue_image_cache_job(house_id, photo_urls):
+        urls = select_single_source_image_urls(as_url_list(photo_urls), limit=MAX_HOUSE_IMAGES)
+        now = utc_now()
+        db().execute(
+            """
+            INSERT INTO image_cache_jobs (
+                id, house_id, urls_json, status, downloaded, skipped_json, error, created_at, updated_at
+            ) VALUES (?, ?, ?, 'pending', 0, '[]', '', ?, ?)
+            """,
+            (uuid.uuid4().hex, house_id, json.dumps(urls), now, now),
+        )
+        db().commit()
+        set_house_cache_status(house_id, "caching" if urls else "none")
+        image_cache_wakeup.set()
+
+    def claim_image_cache_job():
+        row = db().execute(
+            "SELECT * FROM image_cache_jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        updated = db().execute(
+            "UPDATE image_cache_jobs SET status = 'running', updated_at = ? WHERE id = ? AND status = 'pending'",
+            (utc_now(), row["id"]),
+        )
+        db().commit()
+        if updated.rowcount != 1:
+            return None
+        return row
+
+    def finish_image_cache_job(job_id, photos, skipped, error=""):
+        db().execute(
+            """
+            UPDATE image_cache_jobs
+            SET status = ?, downloaded = ?, skipped_json = ?, error = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            ("failed" if error else "done", len(photos or []), json.dumps(skipped or []), error, utc_now(), job_id),
+        )
+        db().commit()
+
+    def process_image_cache_jobs(limit=0):
+        processed = 0
+        while True:
+            if limit and processed >= limit:
+                break
+            job = claim_image_cache_job()
+            if not job:
+                break
+            try:
+                urls = json.loads(job["urls_json"] or "[]")
+            except json.JSONDecodeError:
+                urls = []
+            try:
+                photos, skipped = cache_house_images(job["house_id"], urls)
+                finish_image_cache_job(job["id"], photos, skipped)
+            except Exception as exc:
+                LOG.exception("image cache job failed job_id=%s house_id=%s", job["id"], job["house_id"])
+                finish_image_cache_job(job["id"], [], [], str(exc))
+                set_house_cache_status(job["house_id"], "none")
+            processed += 1
+        return processed
+
+    def image_cache_worker_loop():
+        while True:
+            try:
+                with app.app_context():
+                    process_image_cache_jobs()
+            except Exception:
+                LOG.exception("image cache worker loop error")
+            image_cache_wakeup.wait(timeout=2)
+            image_cache_wakeup.clear()
+
+    def start_image_cache_worker():
+        if image_cache_worker_started["value"]:
+            return
+        if app.config.get("TESTING") and not app.config.get("IMAGE_CACHE_ASYNC"):
+            return
+        image_cache_worker_started["value"] = True
+        try:
+            db().execute(
+                "UPDATE image_cache_jobs SET status = 'pending', updated_at = ? WHERE status = 'running'",
+                (utc_now(),),
+            )
+            db().commit()
+        except sqlite3.Error:
+            LOG.exception("could not resume interrupted image cache jobs")
+        thread = threading.Thread(target=image_cache_worker_loop, name="openporch-image-cache", daemon=True)
+        thread.start()
+
+    def schedule_house_image_cache(house_jobs):
+        total_urls = sum(len(item.get("photo_urls") or []) for item in house_jobs)
+        inline = image_cache_should_inline(total_urls)
+        results = {}
+        if inline:
+            for item in house_jobs:
+                photos, skipped = cache_house_images(item["house_id"], item.get("photo_urls") or [])
+                results[item["house_id"]] = (photos, skipped, False)
+            return results
+        for item in house_jobs:
+            enqueue_image_cache_job(item["house_id"], item.get("photo_urls") or [])
+            results[item["house_id"]] = ([], [], True)
+        start_image_cache_worker()
+        return results
 
     def redact_gemini_secrets(text):
         cleaned = redact_secrets(text)
@@ -2160,8 +2503,8 @@ def create_app(test_config=None):
                 beds, baths, sqft, property_type, year_built, available_date, pet_policy, parking,
                 lease_term, description, amenities, zillow_url, virtual_tour_url, virtual_tour_enabled, photos, photo_urls,
                 ai_notes, rent_comparisons_json, status, created_at, updated_at,
-                price_review_base_rent, price_review_adjustment
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                price_review_base_rent, price_review_adjustment, image_cache_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 house_id,
@@ -2204,6 +2547,7 @@ def create_app(test_config=None):
                 now,
                 price_review_base_rent,
                 price_review_adjustment,
+                as_text(fields.get("image_cache_status")),
             ),
         )
         db().commit()
@@ -2269,12 +2613,7 @@ def create_app(test_config=None):
         fields, diagnostics = parse_lookup_output(text, address)
         source_urls = select_single_source_image_urls(fields.get("photo_urls") or [])
         fields["photo_urls"] = source_urls
-        try:
-            photos, skipped = attach_downloaded_photos(source_urls)
-        except Exception:
-            LOG.exception("lookup image download failed address=%s; adding house without photos", address)
-            photos, skipped = [], [{"url": "", "reason": "image download failed"}]
-        fields["photos"] = photos
+        fields["photos"] = []
         prior = duplicate_info_for(
             fields.get("address") or address,
             fields.get("city"),
@@ -2284,8 +2623,15 @@ def create_app(test_config=None):
         if not prior["is_duplicate"]:
             prior = duplicate_info_for(address)
         row = insert_house(fields, status="pending")
+        cache_results = schedule_house_image_cache([{"house_id": row["id"], "photo_urls": source_urls}])
+        photos, skipped, caching = cache_results.get(row["id"], ([], [], False))
+        row = house_row(row["id"])
         house = admin_house_payload(row)
         image_info = image_import_summary(photos, skipped, source_urls)
+        if caching:
+            image_info["image_status"] = "Caching photos in the background"
+            image_info["no_images_found"] = False
+            image_info["image_cache_status"] = "caching"
         LOG.info(
             "lookup created house_id=%s address=%s photos=%s skipped=%s no_images=%s duplicate=%s",
             house["id"],
@@ -2528,6 +2874,7 @@ def create_app(test_config=None):
         return send_brand_icon("favicon-192.png", "image/png")
 
     @app.get("/api/uploads/<filename>")
+    @app.get("/uploads/<filename>")
     def uploaded_file(filename):
         if not SAFE_FILENAME.match(filename):
             return json_error("Invalid filename.", 400)
@@ -2536,6 +2883,9 @@ def create_app(test_config=None):
         if not path.exists():
             return json_error("File not found.", 404)
         mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        if mime == "application/octet-stream":
+            suffix = Path(filename).suffix.lower()
+            mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}.get(suffix, mime)
         return send_from_directory(directory, filename, mimetype=mime)
 
     @app.get("/api/application-form")
@@ -3108,7 +3458,10 @@ def create_app(test_config=None):
             fields.get("state"),
         )
         row = insert_house(fields, status=status)
-        house = admin_house_payload(row)
+        source_urls = select_single_source_image_urls(fields.get("photo_urls") or [])
+        if source_urls:
+            schedule_house_image_cache([{"house_id": row["id"], "photo_urls": source_urls}])
+        house = admin_house_payload(house_row(row["id"]))
         return jsonify({"ok": True, "house": house, **prior}), 201
 
     @app.get("/api/admin/houses/<house_id>")
@@ -3138,9 +3491,10 @@ def create_app(test_config=None):
         row = house_row(house_id)
         if not row:
             return json_error("House not found.", 404)
-        cleanup_photos(json.loads(row["photos"] or "[]"))
+        photos = json.loads(row["photos"] or "[]")
         db().execute("DELETE FROM houses WHERE id = ?", (house_id,))
         db().commit()
+        cleanup_photos(photos)
         return jsonify({"ok": True})
 
     def parse_id_list(payload):
@@ -3584,21 +3938,14 @@ def create_app(test_config=None):
                     continue
                 source_urls = select_single_source_image_urls(fields.get("photo_urls") or [])
                 fields["photo_urls"] = source_urls
-                try:
-                    photos, skipped_photos = attach_downloaded_photos(source_urls)
-                except Exception:
-                    LOG.exception("import image download failed address=%s; adding house without photos", fallback)
-                    photos, skipped_photos = [], [{"url": "", "reason": "image download failed"}]
-                fields["photos"] = photos
+                fields["photos"] = []
                 row = insert_house(fields, status=status)
-                image_info = image_import_summary(photos, skipped_photos, source_urls)
-                house = admin_house_payload(row)
                 created.append(
                     {
-                        "house": house,
+                        "house": admin_house_payload(row),
                         "warnings": item.get("warnings") or [],
+                        "photo_urls": source_urls,
                         **prior,
-                        **image_info,
                     }
                 )
                 if prior["is_duplicate"] and prior["duplicate_warning"] not in warnings:
@@ -3606,7 +3953,32 @@ def create_app(test_config=None):
             except Exception as exc:
                 LOG.exception("import failed for item index=%s address=%s", index, fallback)
                 errors.append({"index": index, "address": fallback, "error": str(exc)})
-        return created, errors, warnings, skipped
+        cache_results = schedule_house_image_cache(
+            [{"house_id": item["house"]["id"], "photo_urls": item.get("photo_urls") or []} for item in created]
+        )
+        refreshed = []
+        for item in created:
+            house_id = item["house"]["id"]
+            photos, skipped_photos, caching = cache_results.get(house_id, ([], [], False))
+            house = admin_house_payload(house_row(house_id))
+            image_info = image_import_summary(photos, skipped_photos, item.get("photo_urls") or [])
+            if caching:
+                image_info["image_status"] = "Caching photos in the background"
+                image_info["no_images_found"] = False
+                image_info["image_cache_status"] = "caching"
+            refreshed.append(
+                {
+                    "house": house,
+                    "warnings": item.get("warnings") or [],
+                    "is_duplicate": item.get("is_duplicate"),
+                    "matches": item.get("matches") or [],
+                    "existing_matches": item.get("existing_matches") or [],
+                    "duplicate_warning": item.get("duplicate_warning") or "",
+                    "duplicate_lists": item.get("duplicate_lists") or [],
+                    **image_info,
+                }
+            )
+        return refreshed, errors, warnings, skipped
 
     def fetch_public_text(url):
         normalized = normalize_public_paste_url(url)
@@ -3729,13 +4101,22 @@ def create_app(test_config=None):
                 "count": len(created),
                 "houses_without_images": houses_without_images,
                 "image_status": (
-                    "No images found"
-                    if houses_without_images == len(created)
+                    "Caching photos in the background"
+                    if any(item.get("image_cache_status") == "caching" for item in created)
                     else (
-                        f"{houses_without_images} house(s) added with No images found"
-                        if houses_without_images
-                        else "Images downloaded for imported houses"
+                        "No images found"
+                        if houses_without_images == len(created)
+                        else (
+                            f"{houses_without_images} house(s) added with No images found"
+                            if houses_without_images
+                            else "Images downloaded for imported houses"
+                        )
                     )
+                ),
+                "image_cache_status": (
+                    "caching"
+                    if any(item.get("image_cache_status") == "caching" for item in created)
+                    else "ready"
                 ),
                 "status": status,
                 "format": source_format,
@@ -4035,9 +4416,10 @@ def create_app(test_config=None):
             return json_error("House not found.", 404)
         if row["status"] != "pending":
             return json_error("Only pending houses can be discarded.")
-        cleanup_photos(json.loads(row["photos"] or "[]"))
+        photos = json.loads(row["photos"] or "[]")
         db().execute("DELETE FROM houses WHERE id = ?", (house_id,))
         db().commit()
+        cleanup_photos(photos)
         return jsonify({"ok": True})
 
     @app.post("/api/admin/houses/<house_id>/status")
@@ -4095,9 +4477,18 @@ def create_app(test_config=None):
             if url not in seen:
                 seen.add(url)
                 unique_urls.append(url)
+        existing_urls = {
+            item.get("source_url")
+            for item in photos
+            if isinstance(item, dict) and item.get("source_url")
+        }
         for url in unique_urls:
+            if url in existing_urls:
+                skipped.append({"url": url, "reason": "already cached"})
+                continue
             photo, reason = download_image(url)
             if photo:
+                existing_urls.add(url)
                 added.append(photo)
             else:
                 skipped.append({"url": url, "reason": reason})
@@ -4155,9 +4546,9 @@ def create_app(test_config=None):
                 remaining.append(item)
         if not removed:
             return json_error("Photo not found.", 404)
-        cleanup_photos([removed])
         remaining = normalize_photos(remaining)
         save_photos(house_id, remaining)
+        cleanup_photos([removed])
         LOG.info("photo deleted house_id=%s photo_id=%s remaining=%s", house_id, photo_id, len(remaining))
         return jsonify({"ok": True, "house": admin_house_payload(house_row(house_id))})
 
@@ -4796,9 +5187,14 @@ def create_app(test_config=None):
         if not text:
             return ""
         if text.startswith("https://") or text.startswith("http://"):
-            return text
+            parsed = urlparse(text)
+            if is_local_upload_url(parsed.path):
+                return request_origin() + parsed.path
+            return ""
         if not text.startswith("/"):
             text = "/" + text
+        if not is_local_upload_url(text):
+            return ""
         return request_origin() + text
 
     def clean_public_site_url(value):
@@ -5250,6 +5646,14 @@ def create_app(test_config=None):
 """
         LOG.info("share page house_id=%s image=%s", house_id, bool(image_url))
         return Response(html, mimetype="text/html; charset=utf-8")
+
+    with app.app_context():
+        start_image_cache_worker()
+        pending_jobs = db().execute(
+            "SELECT COUNT(*) AS n FROM image_cache_jobs WHERE status IN ('pending', 'running')"
+        ).fetchone()
+        if pending_jobs and pending_jobs["n"]:
+            image_cache_wakeup.set()
 
     return app
 
