@@ -577,38 +577,69 @@
     return parts.join(",");
   }
 
+  function applyAutocomplete(field) {
+    const map = {
+      full_name: "name",
+      first_name: "given-name",
+      last_name: "family-name",
+      email: "email",
+      phone: "tel",
+      dob: "bday",
+      current_address: "street-address",
+      current_street: "street-address",
+      current_city: "address-level2",
+      current_state: "address-level1",
+      current_zip: "postal-code",
+      emergency_phone: "tel",
+      reference_phone: "tel",
+    };
+    return map[field.id] || "on";
+  }
+
+  function applyInputType(field) {
+    if (field.id === "email" || /(^|_)email$/.test(field.id) || /^email$/i.test(field.label)) return "email";
+    if (field.id === "phone" || /_phone$/.test(field.id) || /^(phone|mobile|telephone)$/i.test(field.label.trim())) return "tel";
+    return "text";
+  }
+
   function renderApplyField(field) {
     const required = field.required ? " required" : "";
     const help = field.help_text ? `<small class="help">${escapeHtml(field.help_text)}</small>` : "";
     const label = `${escapeHtml(field.label)}${field.required ? " *" : ""}`;
-    const full = ["long_text", "multi_select", "single_select", "yes_no", "file_upload"].includes(field.type) ? " full" : "";
+    const full = ["long_text", "multi_select", "single_select", "yes_no", "file_upload", "checkbox"].includes(field.type) ? " full" : "";
+    const defaultValue = field.default || "";
     if (field.type === "long_text") {
       return `<label class="field${full}"><span>${label}</span><textarea name="${escapeHtml(field.id)}" placeholder="${escapeHtml(field.placeholder || "")}"${required}></textarea>${help}</label>`;
     }
     if (field.type === "number") {
       const min = field.min != null ? ` min="${escapeHtml(field.min)}"` : "";
-      const value = field.id === "occupants" ? ` value="1"` : "";
+      const value = field.id === "occupants" ? ` value="1"` : (defaultValue ? ` value="${escapeHtml(defaultValue)}"` : "");
       return `<label class="field${full}"><span>${label}</span><input name="${escapeHtml(field.id)}" type="number"${min}${value} placeholder="${escapeHtml(field.placeholder || "")}"${required}>${help}</label>`;
     }
     if (field.type === "date") {
       return `<label class="field${full}"><span>${label}</span><input name="${escapeHtml(field.id)}" type="date"${required}>${help}</label>`;
     }
     if (field.type === "yes_no") {
-      return `<div class="field${full}"><span>${label}</span><div class="apply-choice-list">
-        <label><input type="radio" name="${escapeHtml(field.id)}" value="yes"${required}> Yes</label>
-        <label><input type="radio" name="${escapeHtml(field.id)}" value="no"> No</label>
+      const yesChecked = defaultValue === "yes" ? " checked" : "";
+      const noChecked = defaultValue === "no" ? " checked" : "";
+      return `<div class="field${full}"><span>${label}</span><div class="apply-choice-list apply-choice-row">
+        <label><input type="radio" name="${escapeHtml(field.id)}" value="no"${noChecked}${required}> No</label>
+        <label><input type="radio" name="${escapeHtml(field.id)}" value="yes"${yesChecked}> Yes</label>
       </div>${help}</div>`;
+    }
+    if (field.type === "checkbox") {
+      return `<label class="field${full} apply-check"><input type="checkbox" name="${escapeHtml(field.id)}" value="yes"${required}><span>${label}</span>${help}</label>`;
     }
     if (field.type === "dropdown" || field.options_source === "houses") {
       const source = field.options_source === "houses" || field.id === "house_id" ? ` id="apply-house" data-options-source="houses"` : "";
       const options = field.options_source === "houses"
         ? `<option value="">${escapeHtml(field.placeholder || "Select a home")}</option>`
-        : `<option value="">${escapeHtml(field.placeholder || "Select an option")}</option>` + (field.options || []).map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("");
+        : `<option value="">${escapeHtml(field.placeholder || "Select an option")}</option>` + (field.options || []).map((option) => `<option value="${escapeHtml(option)}"${option === defaultValue ? " selected" : ""}>${escapeHtml(option)}</option>`).join("");
       return `<label class="field${full}"><span>${label}</span><select name="${escapeHtml(field.id)}"${source}${required}>${options}</select>${help}</label>`;
     }
     if (field.type === "single_select") {
       return `<div class="field${full}"><span>${label}</span><div class="apply-choice-list">${(field.options || []).map((option, index) =>
-        `<label><input type="radio" name="${escapeHtml(field.id)}" value="${escapeHtml(option)}"${required && index === 0 ? " required" : ""}> ${escapeHtml(option)}</label>`
+        `<label><input type="radio" name="${escapeHtml(field.id)}" value="${escapeHtml(option)}"${option === defaultValue || (!defaultValue && required && index === 0) ? " checked" : ""}${required && index === 0 ? " required" : ""}> ${escapeHtml(option)}</label>`
       ).join("")}</div>${help}</div>`;
     }
     if (field.type === "multi_select") {
@@ -622,9 +653,7 @@
         <input type="file" data-file-input="${escapeHtml(field.id)}" accept="${escapeHtml(fileAcceptAttr(field))}"${multiple}${required}>
         ${help}<div class="apply-file-list" data-file-list="${escapeHtml(field.id)}"></div></div>`;
     }
-    const inputType = field.id === "email" || /email/i.test(field.label) ? "email" : field.id === "phone" || /phone/i.test(field.label) ? "tel" : "text";
-    const autocomplete = field.id === "full_name" ? "name" : field.id === "email" ? "email" : field.id === "phone" ? "tel" : field.id === "current_address" ? "street-address" : "on";
-    return `<label class="field${full}"><span>${label}</span><input name="${escapeHtml(field.id)}" type="${inputType}" autocomplete="${autocomplete}" placeholder="${escapeHtml(field.placeholder || "")}"${required}>${help}</label>`;
+    return `<label class="field${full}"><span>${label}</span><input name="${escapeHtml(field.id)}" type="${applyInputType(field)}" autocomplete="${applyAutocomplete(field)}" placeholder="${escapeHtml(field.placeholder || "")}"${required}>${help}</label>`;
   }
 
   function renderApplyFileList(fieldId) {
@@ -650,7 +679,15 @@
     }
     if (schema.title) $("apply-title").textContent = schema.title;
     if (schema.intro) $("apply-intro").textContent = schema.intro;
-    wrap.innerHTML = schema.fields.map(renderApplyField).join("");
+    let currentSection = "";
+    wrap.innerHTML = schema.fields.map((field) => {
+      const section = field.section || "";
+      const heading = section && section !== currentSection
+        ? `<div class="apply-section"><h3>${escapeHtml(section)}</h3></div>`
+        : "";
+      currentSection = section || currentSection;
+      return heading + renderApplyField(field);
+    }).join("");
     fillHouseSelect();
     Object.keys(state.applyFiles).forEach(renderApplyFileList);
     prefillRenterForms();
@@ -683,6 +720,11 @@
         answers[field.id] = checked ? checked.value : "";
         return;
       }
+      if (field.type === "checkbox") {
+        const input = document.querySelector(`#apply-form [name="${field.id}"]`);
+        answers[field.id] = input && input.checked ? "yes" : "";
+        return;
+      }
       const input = document.querySelector(`#apply-form [name="${field.id}"]`);
       answers[field.id] = input ? input.value : "";
     });
@@ -698,6 +740,7 @@
         continue;
       }
       const value = answers[field.id];
+      if (field.type === "checkbox" && value !== "yes") return field.label + " is required.";
       if (value == null || value === "" || (Array.isArray(value) && !value.length)) return field.label + " is required.";
     }
     return "";
@@ -1235,7 +1278,11 @@
     if (!state.renter) return;
     const apply = $("apply-form");
     const named = (name) => apply.querySelector(`[name="${name}"]`);
-    if (named("full_name") && !named("full_name").value) named("full_name").value = state.renter.full_name || "";
+    const renterName = (state.renter.full_name || "").trim();
+    const nameParts = renterName.split(/\s+/).filter(Boolean);
+    if (named("full_name") && !named("full_name").value) named("full_name").value = renterName;
+    if (named("first_name") && !named("first_name").value) named("first_name").value = nameParts[0] || "";
+    if (named("last_name") && !named("last_name").value) named("last_name").value = nameParts.slice(1).join(" ");
     if (named("email") && !named("email").value) named("email").value = state.renter.email || "";
     if (named("phone") && !named("phone").value) named("phone").value = state.renter.phone || "";
     if (named("move_in_date") && !named("move_in_date").value) named("move_in_date").value = state.renter.move_in_date || "";

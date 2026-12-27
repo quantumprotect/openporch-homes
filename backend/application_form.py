@@ -19,6 +19,7 @@ FIELD_TYPES = (
     "single_select",
     "multi_select",
     "file_upload",
+    "checkbox",
 )
 OPTION_TYPES = {"dropdown", "single_select", "multi_select"}
 ACCEPT_GROUPS = {
@@ -40,8 +41,38 @@ SAFE_STORED_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 NAME_HINTS = ("full_name", "name", "applicant_name", "applicant")
+FIRST_NAME_HINTS = ("first_name", "given_name", "firstname")
+LAST_NAME_HINTS = ("last_name", "family_name", "surname", "lastname")
 EMAIL_HINTS = ("email", "email_address", "e_mail")
 PHONE_HINTS = ("phone", "phone_number", "mobile", "telephone")
+LEGACY_DEFAULT_FIELD_IDS = (
+    "full_name",
+    "email",
+    "phone",
+    "house_id",
+    "move_in_date",
+    "lease_term",
+    "occupants",
+    "pets_details",
+    "employment",
+    "monthly_income",
+    "current_address",
+    "notes",
+)
+LEGACY_DEFAULT_LABELS = (
+    "Full name",
+    "Email",
+    "Phone",
+    "Home",
+    "Desired move-in date",
+    "Lease term",
+    "Occupants",
+    "Pets",
+    "Employment",
+    "Monthly income",
+    "Current city / address",
+    "Additional notes",
+)
 
 
 def _field(
@@ -58,6 +89,8 @@ def _field(
     options_source="",
     maps_to="",
     min_value=None,
+    section="",
+    default="",
 ):
     item = {
         "id": field_id,
@@ -71,6 +104,8 @@ def _field(
         "accept": list(accept or (DEFAULT_ACCEPT if field_type == "file_upload" else [])),
         "options_source": options_source,
         "maps_to": maps_to or field_id,
+        "section": section,
+        "default": default,
     }
     if min_value is not None:
         item["min"] = min_value
@@ -80,13 +115,34 @@ def _field(
 DEFAULT_APPLICATION_FORM = {
     "title": "Rental application",
     "intro": (
-        "Tell us about the home you want and how to reach you. "
-        "We never ask for a Social Security number, government ID, or payment details on this form."
+        "Complete each section so we can review your application. "
+        "We never ask for a Social Security number, government ID, bank account, or payment details on this form."
     ),
     "fields": [
-        _field("full_name", "short_text", "Full name", required=True, maps_to="full_name"),
-        _field("email", "short_text", "Email", required=True, placeholder="you@example.com", maps_to="email"),
-        _field("phone", "short_text", "Phone", required=True, maps_to="phone"),
+        _field("first_name", "short_text", "First Name", required=True, maps_to="first_name", section="Applicant Information"),
+        _field("last_name", "short_text", "Last Name", required=True, maps_to="last_name", section="Applicant Information"),
+        _field(
+            "email",
+            "short_text",
+            "Email",
+            required=True,
+            placeholder="you@example.com",
+            maps_to="email",
+            section="Applicant Information",
+        ),
+        _field("phone", "short_text", "Phone", required=True, maps_to="phone", section="Applicant Information"),
+        _field("dob", "date", "Date of Birth", maps_to="dob", section="Applicant Information"),
+        _field(
+            "current_street",
+            "short_text",
+            "Current Street Address",
+            required=True,
+            maps_to="current_street",
+            section="Applicant Information",
+        ),
+        _field("current_city", "short_text", "Current City", required=True, maps_to="current_city", section="Applicant Information"),
+        _field("current_state", "short_text", "Current State", required=True, maps_to="current_state", section="Applicant Information"),
+        _field("current_zip", "short_text", "Current ZIP Code", required=True, maps_to="current_zip", section="Applicant Information"),
         _field(
             "house_id",
             "dropdown",
@@ -95,27 +151,144 @@ DEFAULT_APPLICATION_FORM = {
             help_text="Choose the listing you want to apply for.",
             options_source="houses",
             maps_to="house_id",
+            section="Lease Preferences",
         ),
-        _field("move_in_date", "date", "Desired move-in date", maps_to="move_in_date"),
         _field(
             "lease_term",
             "dropdown",
-            "Lease term",
-            options=["12 months", "Month-to-month", "6 months", "Flexible"],
+            "Preferred Lease Term",
+            required=True,
+            options=["12 Months", "6 Months", "Month-to-Month"],
             maps_to="lease_term",
+            section="Lease Preferences",
+            default="12 Months",
         ),
-        _field("occupants", "number", "Occupants", min_value=1, maps_to="occupants"),
-        _field("pets_details", "short_text", "Pets", placeholder="None, or describe pets", maps_to="pets_details"),
-        _field("employment", "short_text", "Employment", placeholder="Role or employer", maps_to="employment"),
+        _field(
+            "move_in_date",
+            "date",
+            "Desired Move-in Date",
+            required=True,
+            maps_to="move_in_date",
+            section="Lease Preferences",
+        ),
+        _field("employer", "short_text", "Current Employer", maps_to="employment", section="Employment & Income"),
         _field(
             "monthly_income",
             "short_text",
-            "Monthly income",
-            placeholder="Approximate monthly income",
+            "Monthly Income (USD)",
+            placeholder="$0.00",
             maps_to="monthly_income",
+            section="Employment & Income",
         ),
-        _field("current_address", "short_text", "Current city / address", maps_to="current_address"),
-        _field("notes", "long_text", "Additional notes", maps_to="notes"),
+        _field("employed_since", "date", "Employed Since", maps_to="employed_since", section="Employment & Income"),
+        _field(
+            "prev_landlord",
+            "short_text",
+            "Previous Landlord Name & Phone",
+            maps_to="prev_landlord",
+            section="Rental History",
+        ),
+        _field("prev_address", "short_text", "Previous Address", maps_to="prev_address", section="Rental History"),
+        _field("leaving_reason", "long_text", "Reason for Leaving", maps_to="leaving_reason", section="Rental History"),
+        _field(
+            "other_occupants",
+            "long_text",
+            "Other Occupants",
+            placeholder="Name - Age - Relationship",
+            maps_to="other_occupants",
+            section="Household & Pets",
+        ),
+        _field(
+            "pets",
+            "long_text",
+            "Pets",
+            placeholder="Type, breed, weight, and number of pets (or None)",
+            maps_to="pets_details",
+            section="Household & Pets",
+        ),
+        _field(
+            "emergency_first",
+            "short_text",
+            "Emergency Contact First Name",
+            maps_to="emergency_first",
+            section="Emergency Contact & Personal Reference",
+        ),
+        _field(
+            "emergency_last",
+            "short_text",
+            "Emergency Contact Last Name",
+            maps_to="emergency_last",
+            section="Emergency Contact & Personal Reference",
+        ),
+        _field(
+            "emergency_phone",
+            "short_text",
+            "Emergency Contact Phone",
+            maps_to="emergency_phone",
+            section="Emergency Contact & Personal Reference",
+        ),
+        _field(
+            "reference_name",
+            "short_text",
+            "Personal Reference Name",
+            maps_to="reference_name",
+            section="Emergency Contact & Personal Reference",
+        ),
+        _field(
+            "reference_phone",
+            "short_text",
+            "Personal Reference Phone",
+            maps_to="reference_phone",
+            section="Emergency Contact & Personal Reference",
+        ),
+        _field(
+            "eviction",
+            "yes_no",
+            "Prior Eviction",
+            maps_to="eviction",
+            section="Background Questions",
+            default="no",
+        ),
+        _field(
+            "bankruptcy",
+            "yes_no",
+            "Prior Bankruptcy",
+            maps_to="bankruptcy",
+            section="Background Questions",
+            default="no",
+        ),
+        _field(
+            "felony",
+            "yes_no",
+            "Prior Felony",
+            maps_to="felony",
+            section="Background Questions",
+            default="no",
+        ),
+        _field(
+            "collections",
+            "yes_no",
+            "Accounts in Collections",
+            maps_to="collections",
+            section="Background Questions",
+            default="no",
+        ),
+        _field(
+            "background_explain",
+            "long_text",
+            "Background Explanation",
+            placeholder="If you answered Yes to any question above, briefly explain...",
+            maps_to="background_explain",
+            section="Background Questions",
+        ),
+        _field(
+            "terms_accepted",
+            "checkbox",
+            "I accept the Terms and Conditions",
+            required=True,
+            maps_to="terms_accepted",
+            section="Terms & Confirmation",
+        ),
     ],
 }
 
@@ -253,6 +426,8 @@ def validate_schema(payload):
             "accept": accept,
             "options_source": options_source,
             "maps_to": as_text(raw.get("maps_to")) or field_id,
+            "section": as_text(raw.get("section"))[:MAX_LABEL],
+            "default": as_text(raw.get("default"))[:MAX_LABEL],
         }
         if field_type == "number" and raw.get("min") not in (None, ""):
             try:
@@ -285,9 +460,19 @@ def save_schema(conn, schema, now):
     )
 
 
+def is_legacy_untouched_default(schema):
+    fields = schema.get("fields") or []
+    ids = tuple(field.get("id") for field in fields)
+    labels = tuple(field.get("label") for field in fields)
+    return ids == LEGACY_DEFAULT_FIELD_IDS and labels == LEGACY_DEFAULT_LABELS
+
+
 def ensure_schema(conn, now):
     schema = load_schema_row(conn)
     if schema:
+        if is_legacy_untouched_default(schema):
+            schema = default_schema()
+            save_schema(conn, schema, now)
         return schema
     schema = default_schema()
     save_schema(conn, schema, now)
@@ -431,6 +616,10 @@ def normalize_answer(field, value):
         if text in {"no", "false", "0", "n"}:
             return "no"
         return as_text(value)
+    if field_type == "checkbox":
+        if value in (None, "", False, 0, "0"):
+            return ""
+        return "yes" if as_bool(value) else ""
     if field_type == "number":
         if value in (None, ""):
             return ""
@@ -463,6 +652,8 @@ def validate_answers(schema, raw_answers, files, house_lookup):
         value = answers_in.get(field_id)
         if value is None and field.get("maps_to"):
             value = answers_in.get(field["maps_to"])
+        if value in (None, "") and field.get("default"):
+            value = field.get("default")
         normalized = normalize_answer(field, value)
         empty = normalized in ("", [], None)
         if field.get("required") and empty:
@@ -498,13 +689,35 @@ def validate_answers(schema, raw_answers, files, house_lookup):
     return answers, pending_files, None
 
 
+def _answer_for_keys(schema, answers, payload, keys):
+    payload = payload or {}
+    answers = answers or {}
+    wanted = set(keys)
+    for field in schema.get("fields") or []:
+        field_keys = {field.get("id"), field.get("maps_to")}
+        if field_keys & wanted:
+            value = answers.get(field["id"])
+            if value not in (None, "", []):
+                return as_text(value)
+    for key in keys:
+        if payload.get(key):
+            return as_text(payload.get(key))
+        if answers.get(key):
+            return as_text(answers.get(key))
+    return ""
+
+
 def extract_identity(schema, answers, payload):
     payload = payload or {}
     answers = answers or {}
 
-    def from_hints(hints, label_bits):
+    def from_hints(hints, label_bits, skip_ids=()):
+        skip = set(skip_ids)
         for field in schema.get("fields") or []:
-            keys = {field.get("id"), field.get("maps_to")}
+            field_id = field.get("id")
+            if field_id in skip:
+                continue
+            keys = {field_id, field.get("maps_to")}
             label = (field.get("label") or "").lower()
             if keys & set(hints) or any(bit in label for bit in label_bits):
                 value = answers.get(field["id"])
@@ -517,10 +730,32 @@ def extract_identity(schema, answers, payload):
                 return as_text(answers.get(key))
         return ""
 
-    full_name = from_hints(NAME_HINTS, ("full name", "your name", "applicant name"))
-    email = from_hints(EMAIL_HINTS, ("email",))
-    phone = from_hints(PHONE_HINTS, ("phone", "mobile"))
+    full_name = _answer_for_keys(schema, answers, payload, ("full_name",))
+    if not full_name:
+        first_name = _answer_for_keys(schema, answers, payload, FIRST_NAME_HINTS)
+        last_name = _answer_for_keys(schema, answers, payload, LAST_NAME_HINTS)
+        full_name = " ".join(part for part in (first_name, last_name) if part).strip()
+    if not full_name:
+        full_name = from_hints(NAME_HINTS, ("full name", "your name", "applicant name"))
+    email = _answer_for_keys(schema, answers, payload, EMAIL_HINTS) or from_hints(EMAIL_HINTS, ("email",))
+    phone = _answer_for_keys(schema, answers, payload, ("phone",)) or from_hints(
+        PHONE_HINTS,
+        ("phone", "mobile"),
+        skip_ids=("emergency_phone", "reference_phone", "prev_landlord"),
+    )
     return full_name, email, phone
+
+
+def _joined_address(answers):
+    parts = [
+        as_text(answers.get("current_street")),
+        as_text(answers.get("current_city")),
+        as_text(answers.get("current_state")),
+        as_text(answers.get("current_zip")),
+    ]
+    street, city, state, zip_code = parts
+    city_line = ", ".join(part for part in (city, " ".join(part for part in (state, zip_code) if part)) if part)
+    return ", ".join(part for part in (street, city_line) if part)
 
 
 def legacy_columns(schema, answers):
@@ -535,18 +770,41 @@ def legacy_columns(schema, answers):
         "notes": "",
         "house_id": "",
     }
+    aliases = {
+        "pets": "pets_details",
+        "pets_details": "pets_details",
+        "employer": "employment",
+        "employment": "employment",
+        "current_address": "current_address",
+        "notes": "notes",
+        "leaving_reason": "notes",
+    }
     for field in schema.get("fields") or []:
         target = field.get("maps_to") or field["id"]
-        if target not in mapped and field["id"] not in mapped:
+        key = None
+        if target in mapped:
+            key = target
+        elif field["id"] in mapped:
+            key = field["id"]
+        elif target in aliases:
+            key = aliases[target]
+        elif field["id"] in aliases:
+            key = aliases[field["id"]]
+        if not key:
             continue
-        key = target if target in mapped else field["id"]
         value = answers.get(field["id"])
         if key == "occupants":
             mapped[key] = int(value) if isinstance(value, (int, float)) else None
         elif key == "house_id":
             mapped[key] = as_text(value)
-        else:
+        elif value not in (None, "", []):
             mapped[key] = as_text(value) if not isinstance(value, list) else ", ".join(as_text(item) for item in value)
+    if not mapped["current_address"]:
+        mapped["current_address"] = _joined_address(answers)
+    if mapped["occupants"] is None:
+        occupants_text = as_text(answers.get("other_occupants"))
+        if occupants_text:
+            mapped["notes"] = mapped["notes"] or occupants_text
     return mapped
 
 
@@ -635,6 +893,8 @@ def display_answer(field, value, attachments, house_label=""):
         if value == "no":
             return "No"
         return "—"
+    if field_type == "checkbox":
+        return "Yes" if value in {"yes", True, "true", "1", "on"} else "No"
     if field.get("options_source") == "houses":
         return house_label or as_text(value) or "—"
     if value in (None, "", []):
@@ -782,7 +1042,12 @@ def build_application_pdf(application, upload_root, brand_name="Openporch Homes"
     answers = application.get("answers") or {}
     attachments = application.get("attachments") or []
     house_label = application.get("house_title") or application.get("house_address") or ""
+    current_section = None
     for field in snapshot.get("fields") or []:
+        section = as_text(field.get("section"))
+        if section and section != current_section:
+            story.append(Paragraph(_escape_pdf(section), styles["SectionHead"]))
+            current_section = section
         value = answers.get(field["id"])
         story.append(Paragraph(_escape_pdf(field.get("label") or field["id"]), styles["Question"]))
         story.append(

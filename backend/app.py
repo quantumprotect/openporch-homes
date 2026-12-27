@@ -3163,6 +3163,7 @@ def create_app(test_config=None):
                 {"name": "Email", "value": email or "—", "inline": True},
                 {"name": "Phone", "value": phone or "—", "inline": True},
                 {"name": "Move-in date", "value": mapped.get("move_in_date") or "—", "inline": True},
+                {"name": "Lease term", "value": mapped.get("lease_term") or "—", "inline": True},
                 {"name": "Occupants", "value": str(mapped.get("occupants") if mapped.get("occupants") is not None else "—"), "inline": True},
                 {"name": "Registered renter", "value": renter_label(renter)},
             ]
