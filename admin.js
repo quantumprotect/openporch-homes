@@ -1,7 +1,7 @@
 (() => {
   const API = (window.PCR_CONFIG && window.PCR_CONFIG.API_BASE) || "";
   const TOKEN_KEY = "openporch_admin_token";
-  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", promptTemplates: { CA: "", FL: "" }, copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false, pendingVisible: 24, housesVisible: 24, openEditors: new Set(), houseDetails: {}, selectedPending: new Set(), selectedHouses: new Set() };
+  const state = { token: localStorage.getItem(TOKEN_KEY) || "", tab: "add", houses: [], pending: [], apps: [], threads: [], activeThread: null, chatTimer: null, promptTemplate: "", promptTemplates: { CA: "", FL: "" }, copyTimer: null, formSchema: null, defaultSchema: null, selectedFieldId: "", selectedApps: new Set(), applyPreviewUrls: [], geminiKeys: [], pushConfig: null, pushFilter: "pending", pushRequests: [], toastTimer: null, consumingPush: false, pendingVisible: 24, housesVisible: 24, openEditors: new Set(), houseDetails: {}, selectedPending: new Set(), selectedHouses: new Set(), photoPollTimer: null };
   const FETCH_TIMEOUT_MS = 60000;
   const FETCH_RETRIES = 2;
   const ADMIN_PAGE_SIZE = 24;
@@ -176,6 +176,102 @@
     if (house && house.photo_count != null) return Number(house.photo_count) || 0;
     return ((house && house.photos) || []).length;
   }
+  function houseIsCaching(house) {
+    return Boolean(house && house.image_cache_status === "caching");
+  }
+  function photoCacheBadge(house) {
+    if (!houseIsCaching(house)) return "";
+    return `<div class="photo-cache-badge">Photos downloading</div>`;
+  }
+  function photoCacheSummary(houses) {
+    const list = houses || [];
+    const total = list.length;
+    const caching = list.filter(houseIsCaching).length;
+    const ready = total - caching;
+    return { total, caching, ready };
+  }
+  function photoCacheBannerText(summary, kind) {
+    if (!summary.total) return "";
+    if (!summary.caching) {
+      return "All " + summary.total + " home" + (summary.total === 1 ? "'s" : "s'") + " photos ready";
+    }
+    const action = kind === "houses"
+      ? "you can list these homes now and photos will appear automatically as they finish"
+      : "you can publish now and photos will appear automatically as they finish";
+    return "Downloading photos in background: " + summary.ready + " of " + summary.total + " ready — " + action;
+  }
+  function renderPhotoCacheBanner(kind, houses) {
+    const node = $(kind === "pending" ? "pending-photo-status" : "houses-photo-status");
+    if (!node) return;
+    const summary = photoCacheSummary(houses);
+    const text = photoCacheBannerText(summary, kind);
+    node.hidden = !text;
+    node.textContent = text;
+    node.classList.toggle("is-caching", summary.caching > 0);
+  }
+  function stopPhotoCachePolling() {
+    if (state.photoPollTimer) {
+      clearInterval(state.photoPollTimer);
+      state.photoPollTimer = null;
+    }
+  }
+  function currentListHasCachingPhotos() {
+    const houses = state.tab === "pending" ? state.pending : state.tab === "houses" ? state.houses : [];
+    return (houses || []).some(houseIsCaching);
+  }
+  function updatePhotoCacheCardsInPlace(kind) {
+    const pending = kind === "pending";
+    const houses = pending ? state.pending : state.houses;
+    houses.forEach((house) => {
+      const card = document.querySelector('.item[data-house="' + house.id + '"]');
+      if (!card || state.openEditors.has(house.id)) return;
+      const badge = card.querySelector(".photo-cache-badge");
+      if (houseIsCaching(house)) {
+        if (!badge) {
+          const views = card.querySelector(".view-count");
+          if (views) views.insertAdjacentHTML("afterend", photoCacheBadge(house));
+        }
+      } else if (badge) {
+        badge.remove();
+      }
+    });
+  }
+  async function refreshPhotoCacheStatus() {
+    try {
+      if (state.tab === "pending") {
+        const data = await api("/api/admin/houses?status=pending&compact=1");
+        state.pending = data.houses || [];
+        renderPhotoCacheBanner("pending", state.pending);
+        if (state.openEditors.size) updatePhotoCacheCardsInPlace("pending");
+        else renderAdminHouseList("pending");
+      } else if (state.tab === "houses") {
+        const q = $("house-search").value.trim();
+        const status = $("house-status-filter").value;
+        const params = new URLSearchParams();
+        params.set("compact", "1");
+        if (q) params.set("q", q);
+        const data = await api("/api/admin/houses?" + params.toString());
+        state.houses = (data.houses || []).filter((house) => house.status !== "pending" && (!status || house.status === status));
+        renderPhotoCacheBanner("houses", state.houses);
+        if (state.openEditors.size) updatePhotoCacheCardsInPlace("houses");
+        else renderAdminHouseList("houses");
+      }
+      syncPhotoCachePolling();
+    } catch (_err) {
+      /* keep the current list if a background status refresh fails */
+    }
+  }
+  function syncPhotoCachePolling() {
+    if ((state.tab === "pending" || state.tab === "houses") && currentListHasCachingPhotos()) {
+      if (!state.photoPollTimer) {
+        state.photoPollTimer = setInterval(() => {
+          refreshPhotoCacheStatus();
+        }, 3000);
+      }
+      return;
+    }
+    stopPhotoCachePolling();
+  }
 
   function showImportNotes(data) {
     const notes = $("import-notes");
@@ -198,6 +294,7 @@
     localStorage.removeItem(TOKEN_KEY);
     showApp(false);
     if (state.chatTimer) clearInterval(state.chatTimer);
+    stopPhotoCachePolling();
   }
 
   function setBadge(id, count) {
@@ -226,6 +323,7 @@
     if (tab === "add") loadPushPanel().catch(() => {});
     if (tab === "pending") loadPending();
     if (tab === "houses") loadHouses();
+    if (tab !== "pending" && tab !== "houses") stopPhotoCachePolling();
     if (tab === "applications") loadApps();
     if (tab === "form-builder") loadFormBuilder();
     if (tab === "renters") loadRenters();
@@ -452,9 +550,10 @@
           <div class="view-count">${Number(house.view_count || 0)} view${Number(house.view_count || 0) === 1 ? "" : "s"}</div>
           ${priceReviewNote(house)}
           ${duplicateBadge(house)}
-          ${photoCount ? `<div class="muted">${photoCount} photo${photoCount === 1 ? "" : "s"}</div>` : `<div class="no-images-badge">No images found</div>`}
+          ${photoCacheBadge(house)}
+          ${photoCount ? `<div class="muted">${photoCount} photo${photoCount === 1 ? "" : "s"}</div>` : (houseIsCaching(house) ? "" : `<div class="no-images-badge">No images found</div>`)}
         </div>
-        ${cover ? `<img class="thumb" src="${photoUrl(cover, ADMIN_THUMB_WIDTH)}" alt="" width="88" height="66" loading="lazy" decoding="async">` : `<div class="thumb thumb-empty">No images found</div>`}
+        ${cover ? `<img class="thumb" src="${photoUrl(cover, ADMIN_THUMB_WIDTH)}" alt="" width="88" height="66" loading="lazy" decoding="async">` : `<div class="thumb thumb-empty">${houseIsCaching(house) ? "Photos downloading" : "No images found"}</div>`}
       </div>
       ${expanded ? "" : `<div class="row house-summary-actions">
         <button class="btn btn-secondary" type="button" data-edit-house="${house.id}">Edit house</button>
@@ -558,6 +657,7 @@
     const visibleCount = pending ? state.pendingVisible : state.housesVisible;
     const root = pending ? $("pending-list") : $("houses-list");
     const more = pending ? $("pending-more") : $("houses-more");
+    renderPhotoCacheBanner(kind, houses);
     if (!houses.length) {
       root.innerHTML = pending ? `<div class="card muted">No houses waiting for review.</div>` : `<div class="card muted">No approved houses yet.</div>`;
       if (more) more.hidden = true;
@@ -580,6 +680,7 @@
       await refreshOpenEditors();
       renderAdminHouseList("pending");
       await refreshStats();
+      syncPhotoCachePolling();
     } catch (err) {
       $("pending-list").innerHTML = `<div class="card err">${escapeHtml(err.message || "Pending houses could not be loaded.")}</div>`;
     }
@@ -597,6 +698,7 @@
       state.housesVisible = Math.max(ADMIN_PAGE_SIZE, state.housesVisible || ADMIN_PAGE_SIZE);
       await refreshOpenEditors();
       renderAdminHouseList("houses");
+      syncPhotoCachePolling();
     } catch (err) {
       $("houses-list").innerHTML = `<div class="card err">${escapeHtml(err.message || "Houses could not be loaded.")}</div>`;
     }
@@ -1161,6 +1263,7 @@
     payload.amenities = payload.amenities.split(",").map((item) => item.trim()).filter(Boolean);
     payload.virtual_tour_enabled = Boolean(form.elements.virtual_tour_enabled && form.elements.virtual_tour_enabled.checked && payload.virtual_tour_url);
     payload.rent_comparisons = collectRentComparisons(form);
+    if (payload.rent_price !== "" && payload.rent_price != null) payload.deposit = payload.rent_price;
     await api("/api/admin/houses/" + id, { method: "PUT", body: JSON.stringify(payload) });
   }
 
@@ -1819,6 +1922,11 @@
   });
 
   document.body.addEventListener("input", (event) => {
+    const rentInput = event.target.closest('form[data-edit] input[name="rent_price"]');
+    if (rentInput) {
+      const form = rentInput.closest("form[data-edit]");
+      if (form && form.elements.deposit) form.elements.deposit.value = rentInput.value;
+    }
     const input = event.target.closest("[data-tour-url]");
     if (!input) return;
     const toggle = document.querySelector('[data-tour-toggle="' + input.getAttribute("data-tour-url") + '"]');

@@ -672,6 +672,11 @@ def public_listing_url(value, public=False):
 def public_house(row, include_private=False):
     photos = local_listing_photos(normalize_photos(json.loads(row["photos"] or "[]")), include_private=include_private)
     amenities = sanitize_renter_facing_list(json.loads(row["amenities"] or "[]"))
+    cache_status = (
+        row["image_cache_status"]
+        if "image_cache_status" in row.keys() and row["image_cache_status"]
+        else ("ready" if photos else "none")
+    )
     data = {
         "id": row["id"],
         "title": sanitize_renter_facing_text(row["title"]) or row["address"],
@@ -698,12 +703,8 @@ def public_house(row, include_private=False):
         "photos": photos,
         "cover_url": next((p.get("url") for p in photos if p.get("cover")), photos[0]["url"] if photos else ""),
         "photo_count": len(photos),
-        "no_images_found": not photos,
-        "image_cache_status": (
-            row["image_cache_status"]
-            if "image_cache_status" in row.keys() and row["image_cache_status"]
-            else ("ready" if photos else "none")
-        ),
+        "no_images_found": (not photos) and cache_status != "caching",
+        "image_cache_status": cache_status,
         "status": row["status"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -779,7 +780,7 @@ def compact_house(house, admin=False):
         data["photo_count"] = len(photos)
         if not data.get("cover_url") and photos:
             data["cover_url"] = photos[0].get("url") or ""
-        data["no_images_found"] = not photos
+        data["no_images_found"] = (not photos) and house.get("image_cache_status") != "caching"
     return data
 
 
@@ -1276,6 +1277,14 @@ def create_app(test_config=None):
             conn.execute("ALTER TABLE houses ADD COLUMN price_review_adjustment REAL")
         if "image_cache_status" not in columns:
             conn.execute("ALTER TABLE houses ADD COLUMN image_cache_status TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            """
+            UPDATE houses
+            SET deposit = rent_price
+            WHERE rent_price IS NOT NULL
+              AND (deposit IS NULL OR deposit != rent_price)
+            """
+        )
         app_columns = [item[1] for item in conn.execute("PRAGMA table_info(applications)").fetchall()]
         if "answers_json" not in app_columns:
             conn.execute("ALTER TABLE applications ADD COLUMN answers_json TEXT NOT NULL DEFAULT '{}'")
@@ -2759,6 +2768,8 @@ def create_app(test_config=None):
             updates["photos"] = json.dumps(payload["photos"])
         if "rent_comparisons" in payload or "OTHER_SITE_RENT_PRICES" in payload or "COMPETITOR_RENT_PRICES" in payload:
             updates["rent_comparisons_json"] = json.dumps(rent_comparisons_from_fields(payload))
+        if "rent_price" in updates and updates["rent_price"] not in (None, ""):
+            updates["deposit"] = updates["rent_price"]
         if not updates:
             return row
         updates["updated_at"] = utc_now()

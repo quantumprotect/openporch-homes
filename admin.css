@@ -290,6 +290,30 @@ input, select, textarea { min-width: 0; }
   font-size: 0.78rem;
   font-weight: 700;
 }
+.photo-cache-banner {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: #e4f0ee;
+  color: #215955;
+  font-weight: 600;
+}
+.photo-cache-banner.is-caching {
+  background: #f8efd8;
+  color: #7a5410;
+  border-color: #e4d09a;
+}
+.photo-cache-badge {
+  display: inline-flex;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f8efd8;
+  color: #7a5410;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
 .duplicate-banner {
   margin: 0 0 12px;
   padding: 12px 14px;
