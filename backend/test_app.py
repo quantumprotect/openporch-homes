@@ -572,20 +572,14 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
         submitted = self.client.post(
             "/api/applications",
-            json={
-                "full_name": "Ada Lovelace",
-                "email": "ada@example.com",
-                "phone": "949-555-0100",
-                "house_id": house_id,
-                "move_in_date": "2026-03-01",
-                "lease_term": "12 months",
-                "occupants": 2,
-                "pets_details": "One cat",
-                "employment": "Engineer",
-                "monthly_income": "9000",
-                "current_address": "Los Angeles, CA",
-                "notes": "Looking for a quiet street.",
-            },
+            json=self._default_application_answers(
+                first_name="Ada",
+                last_name="Lovelace",
+                email="ada@example.com",
+                phone="949-555-0100",
+                house_id=house_id,
+                move_in_date="2026-03-01",
+            ),
         )
         self.assertEqual(submitted.status_code, 201)
         reference = submitted.get_json()["reference_id"]
@@ -1431,6 +1425,23 @@ class PacificCrestTests(unittest.TestCase):
         )
         return house_id
 
+    def _default_application_answers(self, **overrides):
+        payload = {
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "phone": "949-555-0100",
+            "current_street": "12 Ocean Ave",
+            "current_city": "Carmel-by-the-Sea",
+            "current_state": "CA",
+            "current_zip": "93921",
+            "lease_term": "12 Months",
+            "move_in_date": "2026-03-01",
+            "terms_accepted": "yes",
+        }
+        payload.update(overrides)
+        return payload
+
     def test_robot_registration_login_and_challenge_rules(self):
         challenge_id, answer = self._solve_robot()
         wrong = self.client.post(
@@ -1591,14 +1602,14 @@ class PacificCrestTests(unittest.TestCase):
             applied = self.client.post(
                 "/api/applications",
                 headers=renter_headers,
-                json={
-                    "full_name": "Jordan Hale",
-                    "email": "discord@example.com",
-                    "phone": "831-555-0199",
-                    "house_id": house_id,
-                    "move_in_date": "2026-04-01",
-                    "occupants": 2,
-                },
+                json=self._default_application_answers(
+                    first_name="Jordan",
+                    last_name="Hale",
+                    email="discord@example.com",
+                    phone="831-555-0199",
+                    house_id=house_id,
+                    move_in_date="2026-04-01",
+                ),
             )
             self.assertEqual(applied.status_code, 201)
 
@@ -2031,9 +2042,12 @@ class PacificCrestTests(unittest.TestCase):
         schema = public.get_json()["schema"]
         self.assertEqual(schema["title"], "Rental application")
         ids = [field["id"] for field in schema["fields"]]
-        self.assertIn("full_name", ids)
+        self.assertIn("first_name", ids)
+        self.assertIn("last_name", ids)
         self.assertIn("email", ids)
-        self.assertIn("notes", ids)
+        self.assertIn("terms_accepted", ids)
+        self.assertNotIn("ssn", ids)
+        self.assertNotIn("full_name", ids)
         denied = self.client.put("/api/admin/application-form", json={"schema": schema})
         self.assertEqual(denied.status_code, 401)
         token = self.login()
@@ -2254,6 +2268,198 @@ class PacificCrestTests(unittest.TestCase):
             self.assertTrue(any(name.endswith("id-card.png") for name in names))
         denied_zip = self.client.post("/api/admin/applications/export-zip", json={"all": True})
         self.assertEqual(denied_zip.status_code, 401)
+
+    def test_hightower_default_schema_identity_pdf_and_migration(self):
+        public = self.client.get("/api/application-form")
+        self.assertEqual(public.status_code, 200)
+        schema = public.get_json()["schema"]
+        ids = [field["id"] for field in schema["fields"]]
+        for field_id in (
+            "first_name",
+            "last_name",
+            "email",
+            "phone",
+            "dob",
+            "current_street",
+            "current_city",
+            "current_state",
+            "current_zip",
+            "lease_term",
+            "move_in_date",
+            "employer",
+            "monthly_income",
+            "employed_since",
+            "prev_landlord",
+            "prev_address",
+            "leaving_reason",
+            "other_occupants",
+            "pets",
+            "emergency_first",
+            "emergency_last",
+            "emergency_phone",
+            "reference_name",
+            "reference_phone",
+            "eviction",
+            "bankruptcy",
+            "felony",
+            "collections",
+            "background_explain",
+            "terms_accepted",
+        ):
+            self.assertIn(field_id, ids)
+        blocked = ("ssn", "social_security", "card_number", "cvv", "routing_number", "account_number", "government_id")
+        joined = " ".join(ids).lower()
+        for needle in blocked:
+            self.assertNotIn(needle, joined)
+        lease = next(field for field in schema["fields"] if field["id"] == "lease_term")
+        self.assertEqual(lease["options"], ["12 Months", "6 Months", "Month-to-Month"])
+        self.assertEqual(lease["default"], "12 Months")
+        self.assertEqual(next(field for field in schema["fields"] if field["id"] == "eviction")["default"], "no")
+        sections = []
+        for field in schema["fields"]:
+            if field.get("section") and field["section"] not in sections:
+                sections.append(field["section"])
+        self.assertEqual(
+            sections,
+            [
+                "Applicant Information",
+                "Lease Preferences",
+                "Employment & Income",
+                "Rental History",
+                "Household & Pets",
+                "Emergency Contact & Personal Reference",
+                "Background Questions",
+                "Terms & Confirmation",
+            ],
+        )
+
+        token = self.login()
+        house_id = self._publish_house(title="Hightower House", address="88 Pine St", city="Tampa")
+        missing_terms = self.client.post(
+            "/api/applications",
+            json=self._default_application_answers(house_id=house_id, terms_accepted=""),
+        )
+        self.assertEqual(missing_terms.status_code, 400)
+        submitted = self.client.post(
+            "/api/applications",
+            json=self._default_application_answers(
+                first_name="Mina",
+                last_name="Patel",
+                email="mina.hightower@example.com",
+                phone="813-555-0144",
+                house_id=house_id,
+                pets="One cat, 9 lb",
+                employer="Harbor Studio",
+                monthly_income="$4,200.00",
+            ),
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.get_json())
+        app_id = submitted.get_json()["id"]
+        listed = self.client.get("/api/admin/applications", headers=self.auth(token)).get_json()["applications"]
+        application = next(item for item in listed if item["id"] == app_id)
+        self.assertEqual(application["full_name"], "Mina Patel")
+        self.assertEqual(application["email"], "mina.hightower@example.com")
+        self.assertEqual(application["phone"], "813-555-0144")
+        self.assertEqual(application["move_in_date"], "2026-03-01")
+        self.assertEqual(application["lease_term"], "12 Months")
+        self.assertEqual(application["pets_details"], "One cat, 9 lb")
+        self.assertEqual(application["employment"], "Harbor Studio")
+        self.assertIn("Carmel-by-the-Sea", application["current_address"])
+        pdf = self.client.get(f"/api/admin/applications/{app_id}/pdf", headers=self.auth(token))
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.data.startswith(b"%PDF-"))
+        self.assertGreater(len(pdf.data), 500)
+
+        custom = self._custom_application_schema()
+        saved = self.client.put("/api/admin/application-form", headers=self.auth(token), json={"schema": custom})
+        self.assertEqual(saved.status_code, 200)
+        legacy_full_name = self.client.post(
+            "/api/applications",
+            data={
+                "answers": json.dumps(
+                    {
+                        "full_name": "Owen Brooks",
+                        "email": "owen@example.com",
+                        "about": "Relocating for work.",
+                        "occupants": "1",
+                        "move_in_date": "2026-06-15",
+                        "has_pets": "no",
+                        "lease_term": "Flexible",
+                        "contact_pref": "Phone",
+                        "amenities": ["Laundry"],
+                        "phone": "510-555-0199",
+                    }
+                ),
+                "file__income_docs": (io.BytesIO(TINY_PNG), "paystub.png"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(legacy_full_name.status_code, 201, legacy_full_name.get_json())
+        legacy_id = legacy_full_name.get_json()["id"]
+        legacy_app = self.client.get(f"/api/admin/applications/{legacy_id}", headers=self.auth(token)).get_json()["application"]
+        self.assertEqual(legacy_app["full_name"], "Owen Brooks")
+
+        reset = self.client.post(
+            "/api/admin/application-form",
+            headers=self.auth(token),
+            json={"reset": True},
+        )
+        self.assertEqual(reset.status_code, 200)
+        reset_ids = [field["id"] for field in reset.get_json()["schema"]["fields"]]
+        self.assertIn("first_name", reset_ids)
+        self.assertNotIn("full_name", reset_ids)
+
+        legacy_schema = {
+            "title": "Rental application",
+            "intro": "Tell us about the home you want and how to reach you.",
+            "fields": [
+                {"id": "full_name", "type": "short_text", "label": "Full name", "required": True},
+                {"id": "email", "type": "short_text", "label": "Email", "required": True},
+                {"id": "phone", "type": "short_text", "label": "Phone", "required": True},
+                {"id": "house_id", "type": "dropdown", "label": "Home", "options_source": "houses"},
+                {"id": "move_in_date", "type": "date", "label": "Desired move-in date"},
+                {
+                    "id": "lease_term",
+                    "type": "dropdown",
+                    "label": "Lease term",
+                    "options": ["12 months", "Month-to-month", "6 months", "Flexible"],
+                },
+                {"id": "occupants", "type": "number", "label": "Occupants", "min": 1},
+                {"id": "pets_details", "type": "short_text", "label": "Pets"},
+                {"id": "employment", "type": "short_text", "label": "Employment"},
+                {"id": "monthly_income", "type": "short_text", "label": "Monthly income"},
+                {"id": "current_address", "type": "short_text", "label": "Current city / address"},
+                {"id": "notes", "type": "long_text", "label": "Additional notes"},
+            ],
+        }
+        conn = sqlite3.connect(self.app.config["DATABASE"])
+        conn.execute(
+            "UPDATE application_form_schema SET schema_json = ? WHERE id = 1",
+            (json.dumps(legacy_schema),),
+        )
+        conn.commit()
+        conn.close()
+        migrated = self.client.get("/api/application-form").get_json()["schema"]
+        migrated_ids = [field["id"] for field in migrated["fields"]]
+        self.assertIn("first_name", migrated_ids)
+        self.assertNotIn("notes", migrated_ids)
+
+        customized = dict(legacy_schema)
+        customized["fields"] = list(legacy_schema["fields"]) + [
+            {"id": "favorite_color", "type": "short_text", "label": "Favorite color"}
+        ]
+        conn = sqlite3.connect(self.app.config["DATABASE"])
+        conn.execute(
+            "UPDATE application_form_schema SET schema_json = ? WHERE id = 1",
+            (json.dumps(customized),),
+        )
+        conn.commit()
+        conn.close()
+        kept = self.client.get("/api/application-form").get_json()["schema"]
+        kept_ids = [field["id"] for field in kept["fields"]]
+        self.assertIn("full_name", kept_ids)
+        self.assertIn("favorite_color", kept_ids)
+        self.assertNotIn("first_name", kept_ids)
 
     def _quota_error(self, req):
         from urllib.error import HTTPError

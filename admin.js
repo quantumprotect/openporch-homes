@@ -763,6 +763,7 @@
     }
     if (field.type === "multi_select") return Array.isArray(value) && value.length ? value.join(", ") : "—";
     if (field.type === "yes_no") return value === "yes" ? "Yes" : value === "no" ? "No" : "—";
+    if (field.type === "checkbox") return value === "yes" || value === true ? "Yes" : "No";
     if (field.options_source === "houses") return application.house_title || application.house_address || value || "—";
     if (value == null || value === "" || (Array.isArray(value) && !value.length)) return "—";
     return String(value);
@@ -782,6 +783,7 @@
         <span class="muted">${escapeHtml(item.status)}</span>
       </div>
       <div>${escapeHtml(item.email || "No email")} · ${escapeHtml(item.phone || "No phone")}</div>
+      <div class="muted">Move-in ${escapeHtml(item.move_in_date || "—")} · ${escapeHtml(item.lease_term || "Lease term n/a")}</div>
       <div class="muted">Submitted ${escapeHtml(formatStamp(item.created_at))} · Files ${item.file_count || 0}</div>
       <div class="row">
         <button class="btn btn-secondary" type="button" data-view-app="${item.id}">View Application</button>
@@ -862,6 +864,7 @@
     ["single_select", "One option selection"],
     ["multi_select", "Multiple option selection"],
     ["file_upload", "Image & file upload"],
+    ["checkbox", "Checkbox"],
   ];
 
   function fieldTypeLabel(type) {
@@ -896,6 +899,8 @@
       accept: type === "file_upload" ? ["image", "pdf", "document"] : [],
       options_source: "",
       maps_to: "",
+      section: "",
+      default: "",
     };
     field.maps_to = field.id;
     return field;
@@ -907,14 +912,19 @@
 
   function renderBuilderPreview() {
     const schema = state.formSchema || { fields: [] };
+    let currentSection = "";
     $("builder-preview").innerHTML = `<strong>${escapeHtml(schema.title || "Rental application")}</strong>
       <p class="muted">${escapeHtml(schema.intro || "")}</p>` + (schema.fields || []).map((field) => {
-      if (field.type === "long_text") return `<label class="field"><span>${escapeHtml(field.label)}</span><textarea disabled placeholder="${escapeHtml(field.placeholder || "")}"></textarea></label>`;
-      if (field.type === "dropdown") return `<label class="field"><span>${escapeHtml(field.label)}</span><select disabled><option>${escapeHtml(field.placeholder || "Select")}</option>${(field.options || []).map((option) => `<option>${escapeHtml(option)}</option>`).join("")}</select></label>`;
-      if (field.type === "yes_no") return `<div class="field"><span>${escapeHtml(field.label)}</span><div>Yes / No</div></div>`;
-      if (field.type === "single_select" || field.type === "multi_select") return `<div class="field"><span>${escapeHtml(field.label)}</span><div>${(field.options || []).map((option) => escapeHtml(option)).join(" · ")}</div></div>`;
-      if (field.type === "file_upload") return `<div class="field"><span>${escapeHtml(field.label)}</span><div class="muted">${field.multiple ? "Multiple files" : "One file"} · ${(field.accept || []).join(", ")}</div></div>`;
-      return `<label class="field"><span>${escapeHtml(field.label)}</span><input disabled placeholder="${escapeHtml(field.placeholder || field.type)}"></label>`;
+      const section = field.section || "";
+      const heading = section && section !== currentSection ? `<h4 class="builder-section">${escapeHtml(section)}</h4>` : "";
+      currentSection = section || currentSection;
+      if (field.type === "long_text") return `${heading}<label class="field"><span>${escapeHtml(field.label)}</span><textarea disabled placeholder="${escapeHtml(field.placeholder || "")}"></textarea></label>`;
+      if (field.type === "dropdown") return `${heading}<label class="field"><span>${escapeHtml(field.label)}</span><select disabled><option>${escapeHtml(field.default || field.placeholder || "Select")}</option>${(field.options || []).map((option) => `<option>${escapeHtml(option)}</option>`).join("")}</select></label>`;
+      if (field.type === "yes_no") return `${heading}<div class="field"><span>${escapeHtml(field.label)}</span><div>${field.default === "yes" ? "Yes" : field.default === "no" ? "No" : "Yes / No"}</div></div>`;
+      if (field.type === "checkbox") return `${heading}<label class="choice"><input type="checkbox" disabled> ${escapeHtml(field.label)}</label>`;
+      if (field.type === "single_select" || field.type === "multi_select") return `${heading}<div class="field"><span>${escapeHtml(field.label)}</span><div>${(field.options || []).map((option) => escapeHtml(option)).join(" · ")}</div></div>`;
+      if (field.type === "file_upload") return `${heading}<div class="field"><span>${escapeHtml(field.label)}</span><div class="muted">${field.multiple ? "Multiple files" : "One file"} · ${(field.accept || []).join(", ")}</div></div>`;
+      return `${heading}<label class="field"><span>${escapeHtml(field.label)}</span><input disabled placeholder="${escapeHtml(field.placeholder || field.type)}"></label>`;
     }).join("");
   }
 
@@ -942,8 +952,10 @@
       </div>` : "";
     $("builder-editor").innerHTML = `
       <label class="field"><span>Question / label</span><input id="builder-label" value="${escapeHtml(field.label)}"></label>
+      <label class="field"><span>Section</span><input id="builder-section" value="${escapeHtml(field.section || "")}" placeholder="Applicant Information"></label>
       <label class="field"><span>Placeholder / help text</span><input id="builder-placeholder" value="${escapeHtml(field.placeholder || "")}"></label>
       <label class="field"><span>Help text</span><textarea id="builder-help">${escapeHtml(field.help_text || "")}</textarea></label>
+      <label class="field"><span>Default value</span><input id="builder-default" value="${escapeHtml(field.default || "")}" placeholder="Optional default"></label>
       <label class="choice"><input type="checkbox" id="builder-required" ${field.required ? "checked" : ""}> Required</label>
       ${optionEditor}
       ${fileEditor}
@@ -964,7 +976,7 @@
     $("builder-fields").innerHTML = (schema.fields || []).map((field, index) => `<article class="builder-field ${field.id === state.selectedFieldId ? "active" : ""}" draggable="true" data-field-id="${field.id}">
       <div class="builder-field-head">
         <div>
-          <div class="builder-type">${escapeHtml(fieldTypeLabel(field.type))}</div>
+          <div class="builder-type">${escapeHtml(fieldTypeLabel(field.type))}${field.section ? " · " + escapeHtml(field.section) : ""}</div>
           <strong>${escapeHtml(field.label)}</strong>
           <div class="muted">${field.required ? "Required" : "Optional"} · ${index + 1} of ${schema.fields.length}</div>
         </div>
@@ -1001,8 +1013,10 @@
     const field = selectedField();
     if (!field || !$("builder-label")) return;
     field.label = $("builder-label").value.trim() || field.label;
+    if ($("builder-section")) field.section = $("builder-section").value.trim();
     field.placeholder = $("builder-placeholder").value;
     field.help_text = $("builder-help").value;
+    if ($("builder-default")) field.default = $("builder-default").value.trim();
     field.required = $("builder-required").checked;
     if ($("builder-multiple")) field.multiple = $("builder-multiple").checked;
     const acceptBoxes = [...document.querySelectorAll("[data-accept]")];
