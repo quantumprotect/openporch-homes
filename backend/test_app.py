@@ -8,6 +8,7 @@ import re
 import socket
 import sqlite3
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -3449,7 +3450,7 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(payload["photos_downloaded"], 12)
         self.assertEqual(len(house["photos"]), 12)
         self.assertFalse(payload["no_images_found"])
-        self.assertEqual(seen, zillow_urls)
+        self.assertEqual(sorted(seen), sorted(zillow_urls))
         pending = self.client.get("/api/admin/houses?status=pending", headers=self.auth(token)).get_json()["houses"]
         queued = next(item for item in pending if item["id"] == house["id"])
         self.assertEqual(len(queued["photos"]), 12)
@@ -3498,7 +3499,7 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(lookup_house["photo_urls"], redfin_urls)
         self.assertEqual(lookup.get_json()["photos_downloaded"], 3)
         self.assertEqual(len(lookup_house["photos"]), 3)
-        self.assertEqual(lookup_seen, redfin_urls)
+        self.assertEqual(sorted(lookup_seen), sorted(redfin_urls))
 
         rent_urls = [
             "https://cdngeneral.rentcafe.com/dmg/house-a.jpg",
@@ -3535,7 +3536,7 @@ class PacificCrestTests(unittest.TestCase):
         rent_house = rent_imported.get_json()["created"][0]["house"]
         self.assertEqual(rent_house["photo_urls"], rent_urls)
         self.assertEqual(rent_imported.get_json()["created"][0]["photos_downloaded"], 2)
-        self.assertEqual(rent_seen, rent_urls)
+        self.assertEqual(sorted(rent_seen), sorted(rent_urls))
 
     def test_blank_lease_term_defaults_to_one_year(self):
         token = self.login()
@@ -4323,7 +4324,7 @@ class PacificCrestTests(unittest.TestCase):
         house = imported.get_json()["created"][0]["house"]
         self.assertEqual(house["photo_urls"], amh_urls)
         self.assertEqual(imported.get_json()["created"][0]["photos_downloaded"], 2)
-        self.assertEqual(seen, amh_urls)
+        self.assertEqual(sorted(seen), sorted(amh_urls))
         self.assertEqual(house["virtual_tour_url"], "https://www.insidemaps.com/app/walkthrough-tour/?p=3OZjD2WrU8")
 
         blocked = self.client.post(
@@ -4334,6 +4335,342 @@ class PacificCrestTests(unittest.TestCase):
         self.assertEqual(blocked.status_code, 200, blocked.get_json())
         self.assertEqual(blocked.get_json()["photos_downloaded"], 0)
         self.assertTrue(blocked.get_json()["photos_skipped"])
+
+    def _tiny_jpeg(self):
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 10), (196, 112, 64)).save(buf, format="JPEG", quality=85)
+        return buf.getvalue()
+
+    def _wait_for_photos(self, token, house_id, timeout=8):
+        deadline = time.time() + timeout
+        house = None
+        while time.time() < deadline:
+            house = self.client.get(f"/api/admin/houses/{house_id}", headers=self.auth(token)).get_json()["house"]
+            if house.get("photos"):
+                return house
+            time.sleep(0.05)
+        return house
+
+    def test_amh_octet_stream_jpeg_is_cached_locally(self):
+        token = self.login()
+        jpeg = self._tiny_jpeg()
+        image_url = "https://cdn.amh.com/fl00047/83d2eb6e-6b05-45b2-9015-f1222e6f65dc/image-1-3000x2000.jpg"
+        report = self._report([
+            self._report_property(
+                1,
+                "410 Palm Ave, Tampa, FL",
+                "Tampa",
+                "33602",
+                rent="$2,450",
+                state="FL",
+                extras={
+                    "PRIMARY_IMAGE_URL": image_url,
+                    "ALL_IMAGE_URLS": image_url,
+                    "PRIMARY_LISTING_URL": "https://www.amh.com/p/fl/tampa/410-palm-ave",
+                    "VIRTUAL_TOUR_3D_URLS": "https://www.insidemaps.com/app/walkthrough-tour/?p=abc123",
+                },
+            )
+        ]).replace("STATE: California", "STATE: Florida")
+
+        def fake_amh(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            self.assertIn("cdn.amh.com", url)
+            return FakeResponse(jpeg, content_type="application/octet-stream")
+
+        with patch("app.urlopen", side_effect=fake_amh):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        house = imported.get_json()["created"][0]["house"]
+        self.assertEqual(imported.get_json()["created"][0]["photos_downloaded"], 1)
+        self.assertEqual(len(house["photos"]), 1)
+        photo = house["photos"][0]
+        self.assertTrue(photo["url"].startswith("/api/uploads/"))
+        self.assertTrue(photo["filename"].endswith(".jpg"))
+        saved = Path(self.app.config["UPLOAD_DIR"]) / photo["filename"]
+        self.assertTrue(saved.exists())
+        self.assertTrue(saved.read_bytes().startswith(b"\xff\xd8\xff"))
+        served = self.client.get(photo["url"])
+        self.assertEqual(served.status_code, 200)
+        self.assertIn("image/jpeg", served.headers.get("Content-Type", ""))
+
+        garbage = self.client.post(
+            f"/api/admin/houses/{house['id']}/photos",
+            headers=self.auth(token),
+            json={"url": "https://cdn.amh.com/fl00047/not-an-image.jpg"},
+        )
+        self.assertEqual(garbage.status_code, 200, garbage.get_json())
+
+        def fake_garbage(req, timeout=10):
+            return FakeResponse(b"this is not an image file", content_type="application/octet-stream")
+
+        with patch("app.urlopen", side_effect=fake_garbage):
+            rejected = self.client.post(
+                f"/api/admin/houses/{house['id']}/photos",
+                headers=self.auth(token),
+                json={"url": "https://cdn.amh.com/fl00047/garbage-bytes.jpg"},
+            )
+        self.assertEqual(rejected.status_code, 200, rejected.get_json())
+        self.assertEqual(rejected.get_json()["photos_downloaded"], 0)
+        self.assertTrue(rejected.get_json()["photos_skipped"])
+        self.assertEqual(len(rejected.get_json()["house"]["photos"]), 1)
+
+    def test_public_listing_never_leaks_external_image_urls(self):
+        token = self.login()
+        jpeg = self._tiny_jpeg()
+        urls = [
+            "https://cdn.amh.com/fl00047/house/image-1-3000x2000.jpg",
+            "https://cdn.amh.com/fl00047/house/image-2-3000x2000.jpg",
+        ]
+        report = self._report([
+            self._report_property(
+                1,
+                "88 Bayshore Blvd, Tampa, FL",
+                "Tampa",
+                "33606",
+                rent="$2,700",
+                state="FL",
+                extras={
+                    "PRIMARY_IMAGE_URL": urls[0],
+                    "ALL_IMAGE_URLS": " | ".join(urls),
+                    "PRIMARY_LISTING_URL": "https://www.amh.com/p/fl/tampa/88-bayshore",
+                    "VIRTUAL_TOUR_3D_URLS": "NONE",
+                },
+            )
+        ]).replace("STATE: California", "STATE: Florida")
+
+        def fake_amh(req, timeout=10):
+            return FakeResponse(jpeg, content_type="application/octet-stream")
+
+        with patch("app.urlopen", side_effect=fake_amh):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        house_id = imported.get_json()["created"][0]["house"]["id"]
+        published = self._publish_admin_house(token, house_id)
+        self.assertEqual(published["status"], "public")
+        public_house = self.client.get(f"/api/houses/{house_id}").get_json()["house"]
+        public_blob = json.dumps(public_house)
+        self.assertNotIn("cdn.amh.com", public_blob)
+        self.assertNotIn("amh.com", public_blob)
+        self.assertNotIn("photo_urls", public_house)
+        self.assertTrue(public_house["photos"])
+        for photo in public_house["photos"]:
+            self.assertTrue(photo["url"].startswith("/api/uploads/"))
+            self.assertNotIn("source_url", photo)
+        self.assertTrue(public_house["cover_url"].startswith("/api/uploads/"))
+        listing = self.client.get("/api/houses").get_json()
+        self.assertNotIn("cdn.amh.com", json.dumps(listing))
+        share = self.client.get("/share/" + house_id)
+        self.assertEqual(share.status_code, 200)
+        share_html = share.get_data(as_text=True)
+        self.assertNotIn("cdn.amh.com", share_html)
+        self.assertIn("/api/uploads/", share_html)
+
+    def test_duplicate_image_urls_reuse_cached_files(self):
+        token = self.login()
+        jpeg = self._tiny_jpeg()
+        image_url = "https://cdn.amh.com/fl00047/house/reuse-image-1-3000x2000.jpg"
+        created = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Dedup house", "address": "9 Cache Ln", "city": "Tampa", "state": "FL", "status": "pending"},
+        )
+        house_id = created.get_json()["house"]["id"]
+        fetches = {"n": 0}
+
+        def fake_amh(req, timeout=10):
+            fetches["n"] += 1
+            return FakeResponse(jpeg, content_type="application/octet-stream")
+
+        with patch("app.urlopen", side_effect=fake_amh):
+            first = self.client.post(
+                f"/api/admin/houses/{house_id}/photos",
+                headers=self.auth(token),
+                json={"url": image_url},
+            )
+            second = self.client.post(
+                f"/api/admin/houses/{house_id}/photos",
+                headers=self.auth(token),
+                json={"photo_urls": [image_url, image_url]},
+            )
+        self.assertEqual(first.status_code, 200, first.get_json())
+        self.assertEqual(first.get_json()["photos_downloaded"], 1)
+        self.assertEqual(second.status_code, 200, second.get_json())
+        self.assertEqual(second.get_json()["photos_downloaded"], 0)
+        photos = second.get_json()["house"]["photos"]
+        self.assertEqual(len(photos), 1)
+        files = [path for path in Path(self.app.config["UPLOAD_DIR"]).iterdir() if path.is_file() and path.suffix in {".jpg", ".png", ".webp", ".gif"}]
+        self.assertEqual(len(files), 1)
+        self.assertEqual(fetches["n"], 1)
+
+        other = self.client.post(
+            "/api/admin/houses",
+            headers=self.auth(token),
+            json={"title": "Dedup house 2", "address": "11 Cache Ln", "city": "Tampa", "state": "FL", "status": "pending"},
+        )
+        other_id = other.get_json()["house"]["id"]
+        with patch("app.urlopen", side_effect=fake_amh):
+            reused = self.client.post(
+                f"/api/admin/houses/{other_id}/photos",
+                headers=self.auth(token),
+                json={"url": image_url},
+            )
+        self.assertEqual(reused.get_json()["photos_downloaded"], 1)
+        self.assertEqual(reused.get_json()["house"]["photos"][0]["filename"], photos[0]["filename"])
+        files_after = [path for path in Path(self.app.config["UPLOAD_DIR"]).iterdir() if path.is_file() and path.suffix in {".jpg", ".png", ".webp", ".gif"}]
+        self.assertEqual(len(files_after), 1)
+        self.assertEqual(fetches["n"], 1)
+
+    def test_partial_image_failures_do_not_fail_import_or_batch(self):
+        token = self.login()
+        jpeg = self._tiny_jpeg()
+        good = "https://cdn.amh.com/fl00047/house/good-3000x2000.jpg"
+        bad = "https://cdn.amh.com/fl00047/house/missing-3000x2000.jpg"
+        report = self._report([
+            self._report_property(
+                1,
+                "21 Oak St, Orlando, FL",
+                "Orlando",
+                "32801",
+                rent="$2,300",
+                state="FL",
+                extras={"PRIMARY_IMAGE_URL": good, "ALL_IMAGE_URLS": f"{good} | {bad}"},
+            ),
+            self._report_property(
+                2,
+                "22 Oak St, Orlando, FL",
+                "Orlando",
+                "32801",
+                rent="$2,350",
+                state="FL",
+                extras={"PRIMARY_IMAGE_URL": bad, "ALL_IMAGE_URLS": bad},
+            ),
+        ]).replace("STATE: California", "STATE: Florida")
+
+        def fake_mixed(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            if "good-3000x2000" in url:
+                return FakeResponse(jpeg, content_type="application/octet-stream")
+            raise OSError("cdn timeout")
+
+        with patch("app.urlopen", side_effect=fake_mixed):
+            imported = self.client.post(
+                "/api/admin/import",
+                headers=self.auth(token),
+                json={"text": report, "status": "pending"},
+            )
+        self.assertEqual(imported.status_code, 201, imported.get_json())
+        payload = imported.get_json()
+        self.assertEqual(payload["count"], 2)
+        first = payload["created"][0]
+        second = payload["created"][1]
+        self.assertEqual(first["photos_downloaded"], 1)
+        self.assertTrue(first["photos_skipped"])
+        self.assertEqual(second["photos_downloaded"], 0)
+        self.assertTrue(second["no_images_found"])
+        pending = self.client.get("/api/admin/houses?status=pending", headers=self.auth(token)).get_json()["houses"]
+        addresses = {house["address"] for house in pending}
+        self.assertTrue(any(address.startswith("21 Oak St, Orlando, FL") for address in addresses))
+        self.assertTrue(any(address.startswith("22 Oak St, Orlando, FL") for address in addresses))
+
+    def test_large_batch_ingest_and_accept_stay_responsive_and_keep_schema(self):
+        token = self.login()
+        jpeg = self._tiny_jpeg()
+        properties = []
+        for index in range(1, 13):
+            urls = [
+                f"https://cdn.amh.com/fl00047/batch/{index}/image-{photo}-3000x2000.jpg"
+                for photo in range(1, 5)
+            ]
+            properties.append(
+                self._report_property(
+                    index,
+                    f"{100 + index} Batch Ave, Jacksonville, FL",
+                    "Jacksonville",
+                    "32202",
+                    rent="$2,200",
+                    state="FL",
+                    extras={
+                        "PRIMARY_IMAGE_URL": urls[0],
+                        "ALL_IMAGE_URLS": " | ".join(urls),
+                        "PRIMARY_LISTING_URL": f"https://www.amh.com/p/fl/jacksonville/{100 + index}-batch-ave",
+                        "VIRTUAL_TOUR_3D_URLS": "https://www.insidemaps.com/app/walkthrough-tour/?p=batch",
+                    },
+                )
+            )
+        report = self._report(properties).replace("STATE: California", "STATE: Florida")
+        self.assertIn("===BEGIN_CALIFORNIA_RENTAL_REPORT===", report)
+        self.assertIn("PRIMARY_IMAGE_URL:", report)
+        self.assertIn("ALL_IMAGE_URLS:", report)
+        self.assertIn("VIRTUAL_TOUR_3D_URLS:", report)
+        self.assertIn("[SECTION_07_MEDIA_AND_VIRTUAL_TOURS]", report)
+
+        push = self._push_config(token)
+        fetches = {"n": 0}
+
+        def fake_amh(req, timeout=10):
+            fetches["n"] += 1
+            return FakeResponse(jpeg, content_type="application/octet-stream")
+
+        started = time.time()
+        with patch("app.urlopen", side_effect=fake_amh):
+            queued = self.client.post(
+                "/api/ingest/" + push["token"],
+                data=report,
+                content_type="text/plain",
+            )
+        ingest_elapsed = time.time() - started
+        self.assertEqual(queued.status_code, 201, queued.get_json())
+        self.assertEqual(queued.get_json()["houses_detected"], 12)
+        self.assertEqual(queued.get_json()["status"], "pending")
+        self.assertEqual(fetches["n"], 0)
+        self.assertLess(ingest_elapsed, 5)
+
+        json_queued = self.client.post(
+            "/api/ingest",
+            headers={"X-OpenPorch-Push-Token": push["token"], "Content-Type": "application/json"},
+            json={"report_text": report.replace("101 Batch Ave", "201 Batch Ave"), "source_label": "Authy"},
+        )
+        self.assertEqual(json_queued.status_code, 201, json_queued.get_json())
+
+        self.app.config["IMAGE_CACHE_ASYNC"] = True
+        started = time.time()
+        with patch("app.urlopen", side_effect=fake_amh):
+            accepted = self.client.post(
+                f"/api/admin/push-requests/{queued.get_json()['request_id']}/accept",
+                headers=self.auth(token),
+                json={},
+            )
+            accept_elapsed = time.time() - started
+            self.assertEqual(accepted.status_code, 200, accepted.get_json())
+            payload = accepted.get_json()
+            self.assertEqual(payload["count"], 12)
+            self.assertEqual(payload["status"], "accepted")
+            self.assertLess(accept_elapsed, 5)
+            first_house = payload["created"][0]["house"]
+            self.assertEqual(first_house["city"], "Jacksonville")
+            self.assertEqual(first_house["state"], "FL")
+            self.assertEqual(first_house["virtual_tour_url"], "https://www.insidemaps.com/app/walkthrough-tour/?p=batch")
+            self.assertTrue(first_house["photo_urls"])
+            self.assertTrue(all(url.startswith("https://cdn.amh.com/") for url in first_house["photo_urls"]))
+            cached = self._wait_for_photos(token, first_house["id"], timeout=10)
+            self.assertTrue(cached["photos"])
+            for photo in cached["photos"]:
+                self.assertTrue(photo["url"].startswith("/api/uploads/"))
+            published = self._publish_admin_house(token, first_house["id"])
+            public_house = self.client.get("/api/houses/" + first_house["id"]).get_json()["house"]
+            self.assertEqual(published["status"], "public")
+            self.assertNotIn("cdn.amh.com", json.dumps(public_house))
+            self.assertTrue(public_house["photos"][0]["url"].startswith("/api/uploads/"))
 
 
 if __name__ == "__main__":

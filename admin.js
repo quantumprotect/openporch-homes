@@ -79,7 +79,14 @@
   }
   function photoUrl(path) {
     if (!path) return "";
-    if (path.startsWith("http")) return path;
+    if (path.startsWith("/api/uploads/") || path.startsWith("/uploads/")) return API + path;
+    if (path.startsWith("http://") || path.startsWith("https://")) {
+      try {
+        const parsed = new URL(path, API || location.origin);
+        if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) return path;
+      } catch (_err) { /* ignore invalid listing photo URLs */ }
+      return "";
+    }
     return API + path;
   }
   async function api(path, options = {}) {
@@ -2269,7 +2276,7 @@
           method: "POST",
           body: JSON.stringify({ skip_duplicates: $("push-skip-duplicates").checked }),
         });
-        showToast((data.count || 0) + " house" + ((data.count || 0) === 1 ? "" : "s") + " accepted into Pending Review.");
+        showToast((data.count || 0) + " house" + ((data.count || 0) === 1 ? "" : "s") + " accepted into Pending Review." + (data.created && data.created.some((item) => item.image_cache_status === "caching") ? " Photos are caching in the background." : ""));
         await loadPushRequests();
         await refreshStats();
       } else if (reject) {

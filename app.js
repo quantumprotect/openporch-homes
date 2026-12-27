@@ -77,6 +77,18 @@
     return API + path;
   }
 
+  function listingPhotoUrl(path) {
+    if (!path) return "";
+    if (path.startsWith("/api/uploads/") || path.startsWith("/uploads/")) return API + path;
+    if (path.startsWith("http://") || path.startsWith("https://")) {
+      try {
+        const parsed = new URL(path, API || location.origin);
+        if (parsed.pathname.startsWith("/api/uploads/") || parsed.pathname.startsWith("/uploads/")) return path;
+      } catch (_err) { /* ignore invalid listing photo URLs */ }
+    }
+    return "";
+  }
+
   function authHeaders(path, extra = {}) {
     const headers = { "Content-Type": "application/json", ...extra };
     if (path.startsWith("/api/renter") && state.renterToken) headers.Authorization = "Bearer " + state.renterToken;
@@ -341,7 +353,7 @@
   }
 
   function cardMedia(house) {
-    const src = photoUrl(house.cover_url);
+    const src = listingPhotoUrl(house.cover_url);
     if (!src) return `<div class="placeholder">Photos coming soon</div>`;
     return `<img src="${escapeHtml(src)}" alt="${escapeHtml(house.title || house.address)}" decoding="async" referrerpolicy="no-referrer">`;
   }
@@ -692,7 +704,7 @@
     $("featured-row").classList.toggle("is-rotating", showcaseModeOn());
     $("featured-row").innerHTML = featuredList.map((house) => `
       <button class="feature-card" type="button" data-id="${house.id}">
-        ${house.cover_url ? imgTag(house.cover_url, house.title) : `<div class="placeholder">Photos coming soon</div>`}
+        ${house.cover_url ? imgTag(listingPhotoUrl(house.cover_url), house.title) : `<div class="placeholder">Photos coming soon</div>`}
         <div class="pad">
           <h3>${escapeHtml(house.title || house.address)}</h3>
           <p>${money(house.rent_price)} · ${escapeHtml(house.city)}</p>
@@ -995,12 +1007,12 @@
     $("detail-content").innerHTML = `
       <div class="gallery">
         <div class="gallery-main">
-          ${current ? `<img id="gallery-image" src="${photoUrl(current.url)}" alt="">` : `<div class="placeholder">Photos coming soon</div>`}
+          ${current ? `<img id="gallery-image" src="${listingPhotoUrl(current.url)}" alt="">` : `<div class="placeholder">Photos coming soon</div>`}
           ${photos.length > 1 ? `<button class="gallery-nav prev" type="button" data-gallery="-1" aria-label="Previous photo">‹</button>
           <button class="gallery-nav next" type="button" data-gallery="1" aria-label="Next photo">›</button>` : ""}
         </div>
         ${photos.length ? `<div class="thumbs">${photos.map((photo, i) =>
-          `<button type="button" data-thumb="${i}" aria-current="${i === state.photoIndex}"><img src="${photoUrl(photo.url)}" alt=""></button>`
+          `<button type="button" data-thumb="${i}" aria-current="${i === state.photoIndex}"><img src="${listingPhotoUrl(photo.url)}" alt=""></button>`
         ).join("")}</div>` : ""}
       </div>
       <div class="detail-body">
